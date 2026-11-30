@@ -5,10 +5,11 @@
  * annotations:
  *
  * - list_data_templates, read_data and one tool per template of the catalog snapshot this release was
- *   built with (src/data-catalog.generated.ts) are read-only everywhere: the Molpha Data service's own
- *   unsigned read, with the source it read (re-hashed here) and its sourceId.
+ *   built with (src/data-catalog.generated.ts) are read-only everywhere. Molpha Data lives on the gateway
+ *   (`/v1/data`) and gives no unsigned value, so a read tool derives the source (re-hashed here), and
+ *   dry-runs it on nodes: whether it would succeed now, per input, never the value.
  * - execute_data_round, on a server that signs, runs a template (or a raw source) as a threshold-signed
- *   round. The template is derived at the service, the source is re-hashed here, and the round runs
+ *   round: the only way to get the value. The template is derived at the gateway, the source is re-hashed here, and the round runs
  *   through this server's own execute_subscription_round or execute_x402_round, so their dry-run lock,
  *   spend caps and treasury checks apply unchanged. Where the server cannot sign, the read tools' `source`
  *   goes to the session or x402 tools instead.
@@ -16,7 +17,7 @@
 import { z } from "zod";
 import { getMolphaContext, type ToolDependencies } from "../clients.js";
 import { DATA_CATALOG } from "../data-catalog.generated.js";
-import { deriveSource, listTemplates, unsignedRead, type DataRequest, type DataTemplate } from "../data.js";
+import { deriveSource, dryRun, listTemplates, type DataRequest, type DataTemplate } from "../data.js";
 import { errorResult, jsonResult, type JsonToolResult } from "../mcp.js";
 import { registerExecuteSubscriptionRoundTool } from "./execute_subscription_round.js";
 import { registerExecuteX402RoundTool } from "./execute_x402_round.js";
@@ -62,12 +63,12 @@ const readOutput = z.object({
   sourceId: z.string(),
   source: z.record(z.unknown()).describe("The canonical source document, re-hashed here to sourceId. Pass it unchanged to sign it."),
   facts: z.record(z.string()).nullable().optional().describe("What the template read when it derived the source (decimals, tokens)."),
-  value: z.string().describe("The value, rendered. Unsigned: decide with it, never settle with it."),
-  data: z.record(z.unknown()),
-  read: z.record(z.unknown()),
-  payload: z.string().nullable().optional(),
-  layout: z.array(z.unknown()).optional(),
-  fields: z.record(z.string()).optional().describe("Decoded from payload by the service: recomputed, not signed."),
+  mode: z.string().optional().describe("exact or tolerance: how the nodes will agree on the value."),
+  chain: z.string().nullable().optional(),
+  layout: z.array(z.unknown()).optional().describe("For a snapshot template: how the signed preimage is laid out."),
+  dryRun: z
+    .object({ status: z.string(), error: z.string().optional(), inputs: z.array(z.record(z.unknown())).optional() })
+    .describe("Whether the nodes could produce this value now, per input (block, timing, decoded field names). Never the value."),
   next: z.string()
 });
 
@@ -80,32 +81,32 @@ const signedOutput = z.object({
   round: z.record(z.unknown()).describe("The round tool's full output: the signed attestation, verifierArgs, payment, or a dryRun preview.")
 });
 
+const NO_VALUE = "Molpha Data gives no unsigned value: this is the source and a dry-run (would it succeed now), not the value.";
+
 function nextFor(dependencies: ToolDependencies): string {
   if (dependencies.hosted) {
-    return "Unsigned: the Molpha Data service's own read. To sign it, pass `source` unchanged to execute_subscription_round (after begin_session/complete_session) or prepare_x402_round.";
+    return `${NO_VALUE} To get the signed value, pass \`source\` unchanged to execute_subscription_round (after begin_session/complete_session) or prepare_x402_round.`;
   }
   if (dependencies.readOnly) {
-    return "Unsigned: the Molpha Data service's own read. This server holds no signer; to sign the value, run `source` on a server that has one.";
+    return `${NO_VALUE} This server holds no signer; to get the signed value, run \`source\` on a server that has one.`;
   }
-  return "Unsigned: the Molpha Data service's own read. For a value a contract can verify, call execute_data_round with the same template and params (or pass `source` to execute_subscription_round).";
+  return `${NO_VALUE} For the signed value, call execute_data_round with the same template and params (or pass \`source\` to execute_subscription_round). Each live round is paid.`;
 }
 
-async function readUnsigned(req: DataRequest, dependencies: ToolDependencies): Promise<JsonToolResult> {
+async function derivedWithDryRun(req: DataRequest, dependencies: ToolDependencies): Promise<JsonToolResult> {
   const { config } = await (dependencies.getContext ?? getMolphaContext)();
-  const env = await unsignedRead(config, req);
+  const d = await dryRun(config, req);
   return jsonResult(
     {
-      template: env.template,
-      params: env.params,
-      sourceId: env.source.sourceId,
-      source: env.source.config,
-      facts: env.facts,
-      value: env.data.value,
-      data: env.data,
-      read: env.read,
-      payload: env.payload,
-      ...(env.layout ? { layout: env.layout } : {}),
-      ...(env.fields ? { fields: env.fields } : {}),
+      template: d.template ?? null,
+      params: d.params ?? null,
+      sourceId: d.sourceId,
+      source: d.source,
+      facts: d.facts ?? null,
+      mode: d.mode,
+      chain: d.chain ?? null,
+      ...(d.layout ? { layout: d.layout } : {}),
+      dryRun: d.dryRun,
       next: nextFor(dependencies)
     },
     readOutput
@@ -156,7 +157,7 @@ const requestInput = {
 
 export function registerDataTools(server: ToolServer, dependencies: ToolDependencies = {}): void {
   const catalogOutput = z.object({
-    from: z.enum(["service", "snapshot"]).describe("service: the live catalog; snapshot: this release's copy, when the service did not answer."),
+    from: z.enum(["service", "snapshot"]).describe("service: the gateway's live catalog; snapshot: this release's copy, when the gateway did not answer."),
     templates: z.array(z.record(z.unknown())),
     note: z.string().optional()
   });
@@ -165,7 +166,7 @@ export function registerDataTools(server: ToolServer, dependencies: ToolDependen
     {
       title: "List Molpha Data templates",
       description:
-        "List the on-chain data templates Molpha Data offers: token supply and balances, pool prices, TWAPs and reserves, LST rates, vault share prices, lending rates, totals and health factors, oracle cross-checks and more. Each has a read tool of its own (named in `tool`) and parameters; read_data takes any of them by id, or a raw source. Reads the service's catalog; signs and spends nothing.",
+        "List the on-chain data templates Molpha Data offers: token supply and balances, pool prices, TWAPs and reserves, LST rates, vault share prices, lending rates, totals and health factors, oracle cross-checks and more. Each has a tool of its own (named in `tool`) and parameters; read_data takes any of them by id, or a raw source. Reads the gateway's Molpha Data catalog; signs and spends nothing.",
       inputSchema: {
         chain: z.string().optional().describe("Only templates for this chain: alias (ethereum, base, solana, starknet) or CAIP-2 id."),
         class: z.string().optional().describe("Only templates whose class contains this text, e.g. \"lending\".")
@@ -194,15 +195,15 @@ export function registerDataTools(server: ToolServer, dependencies: ToolDependen
   server.registerTool(
     "read_data",
     {
-      title: "Read on-chain data through Molpha Data",
+      title: "Derive and check a Molpha Data source",
       description:
-        "Read a Molpha Data template (see list_data_templates) or a raw source document, unsigned: the service's own read, free and rate limited, with the source it read so you can see exactly what was asked. Every source the service returns is re-hashed here and refused if it does not match its sourceId. For a signed value, call execute_data_round with the same input. Signs and spends nothing.",
+        "Derive the source for a Molpha Data template (see list_data_templates) or take a raw source document, and dry-run it on the nodes: free and rate limited, it returns the exact source and sourceId and whether the nodes could produce the value now, per input. It never returns the value: Molpha Data values only come signed. Every source the gateway returns is re-hashed here and refused if it does not match its sourceId. For the value, call execute_data_round with the same input. Signs and spends nothing.",
       inputSchema: requestInput,
       outputSchema: readOutput,
       annotations: readOnlyAnnotations
     },
     handle(async (args: { template?: string; params?: Record<string, string>; source?: Record<string, unknown> }) =>
-      readUnsigned(requestOf(args), dependencies)
+      derivedWithDryRun(requestOf(args), dependencies)
     )
   );
 
@@ -214,7 +215,7 @@ export function registerDataTools(server: ToolServer, dependencies: ToolDependen
       dataToolName(t.id),
       {
         title: t.title,
-        description: `${t.summary} Returns ${t.returns}.${caveats} Template ${t.ref} (Molpha Data). An unsigned read with the source it read; for a signed value call execute_data_round with template "${t.id}" and the same params. Signs and spends nothing.`,
+        description: `${t.summary} The signed value is ${t.returns}.${caveats} Template ${t.ref} (Molpha Data). Returns the derived source, its sourceId and a dry-run (whether the nodes could produce the value now), never the value itself; for the signed value call execute_data_round with template "${t.id}" and the same params. Signs and spends nothing.`,
         inputSchema,
         outputSchema: readOutput,
         annotations: readOnlyAnnotations
@@ -225,7 +226,7 @@ export function registerDataTools(server: ToolServer, dependencies: ToolDependen
           const v = args[p.name];
           if (typeof v === "string" && v !== "") params[p.name] = v;
         }
-        return readUnsigned({ template: t.ref, params }, dependencies);
+        return derivedWithDryRun({ template: t.ref, params }, dependencies);
       })
     );
   }
@@ -238,7 +239,7 @@ export function registerDataTools(server: ToolServer, dependencies: ToolDependen
     {
       title: "Sign a Molpha Data template",
       description:
-        "Run a Molpha Data template (or a raw source) as a threshold-signed round and return the signed attestation and verifier arguments. The service derives the source from the template and params; this server re-hashes it (a mismatch is refused before anything is signed) and runs it through execute_subscription_round (default) or execute_x402_round (payment: \"x402\"), with their dry-run lock, spend caps and treasury checks. Each live call spends a round of subscription quota or an x402 payment. `round` is that tool's output: pass it to submit_attestation or build_verifier_calldata unmodified.",
+        "Run a Molpha Data template (or a raw source) as a threshold-signed round and return the signed attestation and verifier arguments. The gateway derives the source from the template and params; this server re-hashes it (a mismatch is refused before anything is signed) and runs it through execute_subscription_round (default) or execute_x402_round (payment: \"x402\"), with their dry-run lock, spend caps and treasury checks. Each live call spends a round of subscription quota or an x402 payment. `round` is that tool's output: pass it to submit_attestation or build_verifier_calldata unmodified.",
       inputSchema: {
         ...requestInput,
         payment: z.enum(["subscription", "x402"]).optional().describe("Pay from this signer's subscription (default) or per round with x402 USDC."),

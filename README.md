@@ -120,7 +120,7 @@ With no signer configured the server starts **read-only** and offers only the re
 | `build_verifier_calldata` | Read, local | Build EVM/Starknet verifier address and `verify()` call arguments. Calldata only: it verifies nothing. |
 | `submit_attestation` | Write | Submit a signed attestation to Solana. Accepts a round tool's output unmodified. |
 | `list_data_templates` | Read | [Molpha Data](docs/reference.md#molpha-data) on-chain templates: token supply and balances, pool prices, LST rates, lending rates, health factors and more, with their parameters and tools. |
-| `read_data` | Read | Read a template or raw source: the Molpha Data service's unsigned read, with the source it read (re-hashed here). |
+| `read_data` | Read | Derive a template (or take a raw source) and dry-run it: the source, re-hashed here, and whether the nodes could produce it now. Never the value. |
 | `execute_data_round` | Spends quota or USDC | Sign a template (or raw source): the service derives the source, it is re-hashed here, and the round runs through `execute_subscription_round` / `execute_x402_round` (their dry-run lock and caps apply). |
 | `get_balance` | Read | Account balance (`account.balance@1`): A wallet's native balance (EVM) or token balance (ERC-20, Starknet token, or the wallet's associated SPL token account). |
 | `get_chain_head` | Read | Pinned block (`chain.head@1`): The block (EVM, Starknet) or slot (Solana) a source of this chain and finality reads at, from the source format's $block. |

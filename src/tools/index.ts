@@ -43,7 +43,7 @@ export function registerTools(server: ToolServer, dependencies: ToolDependencies
   registerListProvidersTool(server, dependencies);
   registerGetProviderTool(server, dependencies);
   registerQuoteSourcePaymentTool(server, dependencies);
-  // Molpha Data: unsigned reads on every server; a signed read runs this server's own round tools, or, on a
+  // Molpha Data: derive + dry-run on every server (never a value); a signed read runs this server's own round tools, or, on a
   // server that cannot sign here, returns the derived source for the session or x402 tools.
   registerDataTools(server, dependencies);
   if (dependencies.hosted) {

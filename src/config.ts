@@ -54,14 +54,14 @@ export interface MolphaConfig {
   x402: X402Config;
   /** Absent means source payment is off. */
   sourcePayment?: SourcePaymentConfig;
-  /** Molpha Data: the template catalog and unsigned reads (`MOLPHA_DATA_URL`; absent: the public service). */
+  /** Molpha Data's base URL (`MOLPHA_DATA_URL`; absent: `<first gateway>/v1/data`). */
   dataUrl?: string;
   /** Optional client key for Molpha Data's keyed rate tier (`MOLPHA_DATA_API_KEY`); never logged. */
   dataApiKey?: string;
 }
 
-/** The public Molpha Data service. */
-export const DEFAULT_DATA_URL = "https://data.molpha.io";
+/** Molpha Data is served by the gateway under this path. */
+export const DATA_PATH = "/v1/data";
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): MolphaConfig {
   const sdkDefaultGateway = getSdkExport<string>("DEFAULT_GATEWAY_ENDPOINT");
@@ -88,7 +88,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): MolphaConfig {
       maxSpendPerDayUsdcAtomic: parseUsdcAtomic(resolveEnvString(env.MOLPHA_X402_MAX_SPEND_PER_DAY_USDC), 10_000_000n)
     },
     sourcePayment: loadSourcePayment(env),
-    dataUrl: parseDataUrl(resolveEnvString(env.MOLPHA_DATA_URL)),
+    dataUrl: parseDataUrl(resolveEnvString(env.MOLPHA_DATA_URL), gatewayEndpoints[0]),
     ...dataApiKey(resolveEnvString(env.MOLPHA_DATA_API_KEY))
   };
 }
@@ -97,9 +97,15 @@ function dataApiKey(key: string | undefined): { dataApiKey?: string } {
   return key ? { dataApiKey: key } : {};
 }
 
-/** An http(s) URL without credentials, query or fragment; trailing slashes dropped. */
-export function parseDataUrl(value: string | undefined): string {
-  if (value === undefined) return DEFAULT_DATA_URL;
+/**
+ * An http(s) URL without credentials, query or fragment; trailing slashes dropped. Unset, Molpha Data is the
+ * first gateway's `/v1/data`.
+ */
+export function parseDataUrl(value: string | undefined, gateway?: string): string {
+  if (value === undefined) {
+    if (!gateway) throw new Error("MOLPHA_DATA_URL is not set and there is no gateway endpoint to derive it from");
+    return gateway.replace(/\/+$/, "") + DATA_PATH;
+  }
   let url: URL;
   try {
     url = new URL(value);
