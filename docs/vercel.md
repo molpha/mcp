@@ -86,7 +86,7 @@ Leave a variable unset when the default is what you want. Empty strings are not 
 | Variable | Production value | Notes |
 | --- | --- | --- |
 | `SOLANA_RPC` | `https://api.devnet.solana.com` (or your RPC origin) | Required for feed reads and for building and checking payments. Prefer an origin with no API key in the path. |
-| `GATEWAY_ENDPOINTS` | unset, or `https://dev-gateway.molpha.io` | Molpha gateway base URL(s), comma-separated. **Not** a Solana RPC URL. |
+| `GATEWAY_ENDPOINTS` | unset, or `https://gateway.molpha.io` | Molpha gateway base URL(s), comma-separated. **Not** a Solana RPC URL. |
 | `GATEWAY_AUTHORITIES` | gateway base58 authority, one per endpoint | Required if the gateway does not serve `GET /v1/info`. Same order as `GATEWAY_ENDPOINTS`. |
 | `MOLPHA_EVM_NETWORKS` | `evm-sepolia` | Default is already this. |
 | `MOLPHA_STARKNET_NETWORKS` | `starknet-sepolia` | Default is already this. |
@@ -125,7 +125,7 @@ MCP clients are not browsers. Two Vercel features will 401/403 them if left on.
    - Do not cache `POST /mcp`. GET `/healthz` may be cached briefly; the app sends `no-store` either way.
    - Disable request-body and header logging on any Log Drain, tracing, or WAF debug rule. The application log contract is: tool name, status, latency, process-salted IP hash. Nothing else.
 3. Do **not** configure platform retries for POST. A retried `execute_x402_round` or `submit_attestation` can double-spend. Timeouts return a conservative warning; treat `payment_outcome_unknown` as “reconcile, then decide,” never “retry immediately.”
-4. Optional: Settings → Functions → **Region**. Pin near the Solana RPC and `dev-gateway.molpha.io` if you observe cold-start plus RTT issues. One region is enough; this is a single logical function.
+4. Optional: Settings → Functions → **Region**. Pin near the Solana RPC and `gateway.molpha.io` if you observe cold-start plus RTT issues. One region is enough; this is a single logical function.
 
 ## 6. Deploy production
 
