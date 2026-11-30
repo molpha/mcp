@@ -250,7 +250,7 @@ export function normalizeError(error: unknown): NormalizedToolError {
       code: "invalid_config",
       message,
       remediation:
-        "This gateway host exposes /v1/nodes but not signing routes. Use https://dev-gateway.molpha.io (run `molpha-mcp doctor` to verify)."
+        "This gateway host exposes /v1/nodes but not signing routes. Use https://gateway.molpha.io (run `molpha-mcp doctor` to verify)."
     };
   }
 

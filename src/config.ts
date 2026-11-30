@@ -6,7 +6,7 @@ import { assertSourcePaymentNetworkSupported } from "./source-payment-assets.js"
 import { parseSolanaPubkey } from "./solana-address.js";
 
 const DEFAULT_SOLANA_RPC = "https://api.devnet.solana.com";
-const FALLBACK_GATEWAY_ENDPOINT = "https://dev-gateway.molpha.io";
+const FALLBACK_GATEWAY_ENDPOINT = "https://gateway.molpha.io";
 
 export interface GuardrailConfig {
   dailyCapsEnabled?: boolean;
