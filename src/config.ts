@@ -6,7 +6,7 @@ import { assertSourcePaymentNetworkSupported } from "./source-payment-assets.js"
 import { parseSolanaPubkey } from "./solana-address.js";
 
 const DEFAULT_SOLANA_RPC = "https://api.devnet.solana.com";
-const FALLBACK_GATEWAY_ENDPOINT = "https://dev-gateway.molpha.io";
+const FALLBACK_GATEWAY_ENDPOINT = "https://gateway.molpha.io";
 
 export interface GuardrailConfig {
   dailyCapsEnabled?: boolean;
@@ -54,7 +54,14 @@ export interface MolphaConfig {
   x402: X402Config;
   /** Absent means source payment is off. */
   sourcePayment?: SourcePaymentConfig;
+  /** Molpha Data's base URL (`MOLPHA_DATA_URL`; absent: `<first gateway>/v1/data`). */
+  dataUrl?: string;
+  /** Optional client key for Molpha Data's keyed rate tier (`MOLPHA_DATA_API_KEY`); never logged. */
+  dataApiKey?: string;
 }
+
+/** Molpha Data is served by the gateway under this path. */
+export const DATA_PATH = "/v1/data";
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): MolphaConfig {
   const sdkDefaultGateway = getSdkExport<string>("DEFAULT_GATEWAY_ENDPOINT");
@@ -80,8 +87,35 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): MolphaConfig {
       maxPriceUsdcAtomic: parseUsdcAtomic(resolveEnvString(env.MOLPHA_X402_MAX_PRICE_USDC), 1_000_000n),
       maxSpendPerDayUsdcAtomic: parseUsdcAtomic(resolveEnvString(env.MOLPHA_X402_MAX_SPEND_PER_DAY_USDC), 10_000_000n)
     },
-    sourcePayment: loadSourcePayment(env)
+    sourcePayment: loadSourcePayment(env),
+    dataUrl: parseDataUrl(resolveEnvString(env.MOLPHA_DATA_URL), gatewayEndpoints[0]),
+    ...dataApiKey(resolveEnvString(env.MOLPHA_DATA_API_KEY))
   };
+}
+
+function dataApiKey(key: string | undefined): { dataApiKey?: string } {
+  return key ? { dataApiKey: key } : {};
+}
+
+/**
+ * An http(s) URL without credentials, query or fragment; trailing slashes dropped. Unset, Molpha Data is the
+ * first gateway's `/v1/data`.
+ */
+export function parseDataUrl(value: string | undefined, gateway?: string): string {
+  if (value === undefined) {
+    if (!gateway) throw new Error("MOLPHA_DATA_URL is not set and there is no gateway endpoint to derive it from");
+    return gateway.replace(/\/+$/, "") + DATA_PATH;
+  }
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new Error("MOLPHA_DATA_URL must be an http(s) URL");
+  }
+  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
+    throw new Error("MOLPHA_DATA_URL must be an http(s) URL without credentials, query or fragment");
+  }
+  return value.replace(/\/+$/, "");
 }
 
 /**

@@ -19,7 +19,7 @@ Every operation that needs a signature is therefore split into a step that prepa
 | x402 pay-per-request round | `prepare_x402_round` → `execute_x402_round` | One USDC transfer transaction per round (not broadcast) |
 | Solana attestation submit | `prepare_submit_attestation` → `send_signed_transaction` (or broadcast it yourself) | One `submit_attestation` transaction |
 
-The remaining tools need no signature: `get_capabilities`, `derive_source_id`, `build_verifier_calldata`, `describe_feed`, `get_latest_value`, `describe_access`, `get_x402_status`, `list_providers`, `get_provider`, `quote_source_payment`. `describe_feed` and `get_latest_value` need an explicit `submitter`, and `get_x402_status` reports a balance only for a `payer` you name: the server has no wallet of its own to default to.
+The remaining tools need no signature: `get_capabilities`, `derive_source_id`, `analyze_source`, `simulate_source`, `build_verifier_calldata`, `describe_feed`, `get_latest_value`, `describe_access`, `get_x402_status`, `list_providers`, `get_provider`, `quote_source_payment`. `describe_feed` and `get_latest_value` need an explicit `submitter`, and `get_x402_status` reports a balance only for a `payer` you name: the server has no wallet of its own to default to.
 
 Requests that still carry the removed `X-Molpha-*` signer headers, or anything shaped like a wallet secret in any header, are refused with `400` before the request is read. Private API secrets (`encryptSecrets`) are refused too: they must not pass through a shared server. Run the local server for those (`npx -y @molpha/mcp`, see [integration.md](integration.md)), where a local keypair, Privy or Turnkey signer is still supported.
 
@@ -31,7 +31,7 @@ A step-by-step walkthrough, with a signing example and delegate setup, is in [in
 
 `complete_session({ challenge, signature })` verifies the signature locally (base58, base64 or hex), exchanges it at the gateway, and returns a `sessionToken`. The gateway checks on chain that the signer is the subscription owner, or a delegate the owner added with `add_delegate`; a delegate passes the owner's address as `owner`. Use `describe_access` to see a wallet's role and limits first.
 
-`execute_subscription_round({ sessionToken, apiConfig, signaturesRequired, chains })` runs the round.
+`execute_subscription_round({ sessionToken, source, signaturesRequired, chains })` runs the round. `source` is the source document (see [Sources](reference.md#sources)); a source the SDK rejects fails with `invalid_source` and the path of the offending field, before any request.
 
 What a session is, and is not:
 
@@ -42,7 +42,7 @@ What a session is, and is not:
 
 ### x402 rounds: prepare, sign, execute
 
-`prepare_x402_round({ apiConfig, signaturesRequired, payer, chains })` quotes the round and verifies the gateway's payment requirements against the server's own chain reads — `payTo` is the protocol treasury owner (the ProtocolConfig PDA, not the gateway), the asset is the protocol USDC mint, the amount is the protocol round price, and the memo is the request's commitment — then returns an unsigned USDC transfer, a `summary` of what it does, and a `challenge`. The gateway's facilitator is the fee payer; `payer` is the only signature the caller provides.
+`prepare_x402_round({ source, signaturesRequired, payer, chains })` quotes the round and verifies the gateway's payment requirements against the server's own chain reads — `payTo` is the protocol treasury owner (the ProtocolConfig PDA, not the gateway), the asset is the protocol USDC mint, the amount is the protocol round price, and the memo is the request's commitment — then returns an unsigned USDC transfer, a `summary` of what it does, and a `challenge`. The gateway's facilitator is the fee payer; `payer` is the only signature the caller provides.
 
 Sign `unsignedTransaction` with the payer's wallet and **do not broadcast it**: the facilitator co-signs and submits it. Then call `execute_x402_round({ challenge, signedTransaction })`. The signed transaction is accepted only if it is byte-for-byte the prepared one carrying the payer's valid signature.
 
@@ -70,8 +70,11 @@ To rotate: set `MOLPHA_HTTP_CHALLENGE_SECRET_PREVIOUS` to the old value and `MOL
 | `sessions_unavailable` | The gateway has sessions disabled | Use x402, or a gateway with sessions |
 | `forbidden` | No active subscription, out of quota, or the delegate was removed | See `describe_access` |
 | `round_conflict` | HTTP 409, after one retry: this wallet already has a round for this feed (the same source and quorum) in the current 100 ms tick. Nothing was reserved | Wait at least 100 ms and call again; it is a new round |
+| `source_failed` | HTTP 503 with a node's stage and reason (`fetching data`, `source assertion`, ...): the nodes could not produce a value from the source. Nothing was settled | Fix the source or wait for the upstream; the same request fails the same way until one changes |
 | `round_timeout` | HTTP 503: the gateway reached its own capacity limit (`gateway at capacity`; nothing was reserved), or too few nodes completed the round. Or the upstream timed out | Wait, then read state before retrying; a retry is a new round |
 | `payment_outcome_unknown` | A payment was sent and the answer never arrived | Reconcile with `details` before paying again |
+| `invalid_data_request` | Molpha Data refused a template's parameters (`details.serviceCode`: `PARAM_INVALID`, `NOT_FOUND`, ...) | Check the parameters with `list_data_templates` |
+| `data_unavailable` | Molpha Data is rate limiting or could not reach a chain (`details.retryAfterSeconds`) | Wait, then call again |
 | `missing_config` | The deployment has no challenge secret | Operator: set `MOLPHA_HTTP_CHALLENGE_SECRET` |
 
 | Policy | Public HTTP defaults | Local stdio |
@@ -134,6 +137,14 @@ console.log(await response.json());
 
 Normal MCP clients perform initialization first. The server retains no initialization session between POSTs. Browser callers with an Origin must match the configured allowlist; cross-origin browser CORS support is not provided by default. The fetch example is for Node.
 
+## Molpha Data on the hosted server
+
+`list_data_templates`, `read_data` and the template tools (`get_balance`, `get_chain_head`, `get_curve_oracle_price`, `get_pool_price`, `get_pool_reserve`, `get_pool_snapshot`, `get_pool_twap`, `get_vault_share_price`, `get_storage_slot`, `get_aave_reserve`, `get_aave_totals`, `get_morpho_market`, `get_lst_rate`, `compare_oracles`, `get_aave_health_factor`, `get_aave_liquidation_distance`, `get_morpho_health_factor`, `get_median_price`, `reconcile_supply`, `get_token_snapshot`, `get_token_supply`) answer with the
+derived `source` (re-hashed here) and a dry-run, as on a local server: whether the nodes could produce the value now,
+never the value itself. Molpha Data values only come signed. `execute_data_round` signs on the
+server, so it is not offered here: pass the `source` unchanged to `execute_subscription_round` (after
+`begin_session` / `complete_session`) or `prepare_x402_round`.
+
 ## Configuration and operations
 
 | Variable | Default | Meaning |
@@ -182,4 +193,4 @@ Scale-out needs a shared rate limiter and revised operational limits; the challe
 
 `npm test`, `npm run typecheck`, and `npm run build` cover the regular suite. HTTP tests start loopback servers and mock upstream services; they require no funded wallet. Canary tests capture request logs and scan for credential and argument markers, including error paths.
 
-Live devnet tests are skipped unless `MOLPHA_HTTP_DEVNET_TEST=true`. Set `MOLPHA_HTTP_TEST_API_CONFIG` to a deterministic public API config JSON and optionally `MOLPHA_HTTP_TEST_QUORUM` (default 2). This runs discovery and, when `MOLPHA_HTTP_TEST_PAYER` names a devnet wallet holding USDC, `prepare_x402_round` for it: a verified quote and an unsigned transaction, with nothing signed or spent. The test holds no key, loads no `.env` or keypair file, and needs `MOLPHA_HTTP_CHALLENGE_SECRET` for the prepare step.
+Live devnet tests are skipped unless `MOLPHA_HTTP_DEVNET_TEST=true`. Set `MOLPHA_HTTP_TEST_SOURCE` to a deterministic public source document (JSON) and optionally `MOLPHA_HTTP_TEST_QUORUM` (default 2). This runs discovery and, when `MOLPHA_HTTP_TEST_PAYER` names a devnet wallet holding USDC, `prepare_x402_round` for it: a verified quote and an unsigned transaction, with nothing signed or spent. The test holds no key, loads no `.env` or keypair file, and needs `MOLPHA_HTTP_CHALLENGE_SECRET` for the prepare step.

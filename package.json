@@ -56,15 +56,17 @@
     "changeset": "changeset",
     "ci:version": "changeset version && npm run sync-version && npm run gen:install",
     "ci:publish": "changeset publish",
-    "smoke:pack": "node scripts/smoke-pack.mjs"
+    "smoke:pack": "node scripts/smoke-pack.mjs",
+    "sync:data-catalog": "node --import tsx scripts/sync-data-catalog.ts",
+    "check:data-catalog": "node --import tsx scripts/sync-data-catalog.ts --check"
   },
   "engines": {
     "node": ">=24.0.0"
   },
   "dependencies": {
-    "@anchor-lang/core": "^1.1.2",
+    "@anchor-lang/core": "^1.2.1",
     "@modelcontextprotocol/sdk": "^1.13.0",
-    "@molpha/sdk": "0.2.0",
+    "@molpha/sdk": "0.3.0",
     "@noble/hashes": "^1.8.0",
     "@solana-program/token": "^0.15.0",
     "@solana/kit": "^7.0.0",

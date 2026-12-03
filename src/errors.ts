@@ -36,7 +36,8 @@ const OWN_CODES = new Set([
   "sessions_unavailable",
   "source_payment_disabled",
   "source_payment_refused",
-  "dry_run_locked"
+  "dry_run_locked",
+  "invalid_source"
 ]);
 
 /** What to do next, for the own codes that have a clear next step. */
@@ -45,16 +46,61 @@ const OWN_REMEDIATION: Record<string, string> = {
     "Paying a source needs a payer wallet and an explicit network allowlist on the server: set MOLPHA_SOURCE_PAYER_KEY (an EVM key) and MOLPHA_SOURCE_PAYMENT_NETWORKS (e.g. eip155:84532 for Base Sepolia). Nothing is paid until both are set.",
   source_payment_refused:
     "Nothing was signed or paid. Call quote_source_payment to see the price, network and worst case, then retry with a sourcePayment.maxSpendUsdc that covers it, if it is within this server's caps.",
+  invalid_source:
+    "Fix the field named by details.path and send the source again. Every key of every object must be present (an absent optional is null) and every number must be a string, e.g. \"8\" and never 8. derive_source_id validates a source without a round, and the molpha skill's references/source.md has worked examples.",
   dry_run_locked:
     "Retry with dryRun: true (or omit it) to preview. To run live, the user must set MOLPHA_DRY_RUN=false (or remove it) in the server's config and restart it; do not ask for a per-call override."
 };
 
+/** The gateway's wording when the nodes' run of a source failed: the stage prefixes of the node client (docs/source-format.md, "Failures"). */
+const NODE_SOURCE_FAILURE = /\b(nodes failed to fetch API|parsing source|fetching data|evaluating source|source assertion|encoding output|decrypting source)\b/i;
+
 export function normalizeError(error: unknown): NormalizedToolError {
+  // The SDK's SourceError, from anywhere a source is parsed: the path says which field, and carries no secret.
+  if (error instanceof Error && error.name === "SourceError" && typeof (error as { path?: unknown }).path === "string") {
+    const { path, errorClass } = error as Error & { path: string; errorClass?: unknown };
+    return {
+      code: "invalid_source",
+      message: error.message,
+      details: { path, ...(typeof errorClass === "string" ? { errorClass } : {}) },
+      remediation: OWN_REMEDIATION.invalid_source as string
+    };
+  }
+
+  // Molpha Data's refusals carry the service's own code; map them to this server's vocabulary.
+  if (error instanceof Error && error.name === "DataServiceError") {
+    const { status, code, detail } = error as Error & { status: number; code: string; detail?: { retryAfter?: number; stage?: string } };
+    const details = { service: "molpha-data", serviceCode: code, ...(detail?.stage ? { stage: detail.stage } : {}), ...(detail?.retryAfter ? { retryAfterSeconds: detail.retryAfter } : {}) };
+    if (status === 424 || code === "READ_FAILED") {
+      return {
+        ...withStatus("source_failed", error.message, status),
+        details,
+        remediation: "The chain's data did not pass the source's own checks (a wrong address for this template, a reserve that does not exist, a stale feed). Check the parameters against list_data_templates; the same call fails the same way until the data changes."
+      };
+    }
+    if (status === 429 || status >= 500) {
+      return {
+        ...withStatus("data_unavailable", error.message, status),
+        details,
+        remediation: "Molpha Data is rate limiting or could not reach a chain. Wait for retryAfterSeconds (or a few seconds), then call again; set MOLPHA_DATA_API_KEY for the keyed rate tier."
+      };
+    }
+    return {
+      ...withStatus("invalid_data_request", error.message, status),
+      details,
+      remediation: "A parameter is missing or wrong for this template. list_data_templates describes each template's parameters."
+    };
+  }
+
   const ownCode = error && typeof error === "object" ? (error as { code?: unknown }).code : undefined;
   if (typeof ownCode === "string" && OWN_CODES.has(ownCode)) {
+    const { path, errorClass } = error as { path?: unknown; errorClass?: unknown };
     return {
       code: ownCode,
       message: error instanceof Error ? error.message : "Invalid request",
+      ...(ownCode === "invalid_source"
+        ? { details: { path: typeof path === "string" ? path : "", ...(typeof errorClass === "string" ? { errorClass } : {}) } }
+        : {}),
       ...(OWN_REMEDIATION[ownCode] ? { remediation: OWN_REMEDIATION[ownCode] } : {})
     };
   }
@@ -120,6 +166,16 @@ export function normalizeError(error: unknown): NormalizedToolError {
       ...withStatus("round_conflict", message, status),
       remediation:
         `This consumer or payer already has a round for this feed (the same source and quorum) in the current ${ROUND_TICK_MS} ms tick, or (x402) this payment already reserved a round. Nothing was reserved for this request. Rounds run on a ${ROUND_TICK_MS} ms tick: requests for one feed in the same tick share a round, so a feed runs at most ${1000 / ROUND_TICK_MS} rounds per second and one consumer gets at most one round per tick. Wait at least ${ROUND_TICK_MS} ms, then call again for a new round; an x402 call signs a new payment.`
+    };
+  }
+
+  // The nodes ran the source and it failed: the gateway reports the node's stage and reason with a 503, which
+  // is not the gateway's capacity limit and not worth waiting for. Checked before the capacity answer below.
+  if (status === 503 && NODE_SOURCE_FAILURE.test(message)) {
+    return {
+      ...withStatus("source_failed", message, status),
+      remediation:
+        "The nodes could not produce a value from this source. The message names the stage (parsing source, fetching data, evaluating source, source assertion, encoding output or decrypting source) and the input. The same request fails the same way until the source or the data it reads changes: fix the source, or wait for the upstream, then call again. Nothing was settled: a subscription round's quota unit is returned, and an x402 payment is not settled but cannot be reused, so sign a new one for the next attempt."
     };
   }
 
@@ -194,7 +250,7 @@ export function normalizeError(error: unknown): NormalizedToolError {
       code: "invalid_config",
       message,
       remediation:
-        "This gateway host exposes /v1/nodes but not signing routes. Use https://dev-gateway.molpha.io (run `molpha-mcp doctor` to verify)."
+        "This gateway host exposes /v1/nodes but not signing routes. Use https://gateway.molpha.io (run `molpha-mcp doctor` to verify)."
     };
   }
 

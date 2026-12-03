@@ -6,7 +6,7 @@ Tool sequences for each level, spend safety, and error recovery. Tools are refer
 
 | Server | Tools |
 |---|---|
-| Read-only (no signer) | `get_capabilities`, `derive_source_id`, `describe_feed`, `get_latest_value`, `describe_access`, `get_x402_status`, `list_providers`, `get_provider`, `quote_source_payment`, `build_verifier_calldata` |
+| Read-only (no signer) | `get_capabilities`, `derive_source_id`, `analyze_source`, `simulate_source`, `describe_feed`, `get_latest_value`, `describe_access`, `get_x402_status`, `list_providers`, `get_provider`, `quote_source_payment`, `build_verifier_calldata` |
 | Local, with a signer | The read tools above, plus `execute_subscription_round`, `execute_x402_round`, `submit_attestation` |
 | Hosted (holds no key) | The read tools, plus the split flows below. The caller's own wallet signs |
 
@@ -15,24 +15,25 @@ On a read-only server, `describe_feed` and `get_latest_value` need an explicit `
 ## Level 0: explore, no wallet
 
 1. `get_capabilities`: program id, registry version, node set, chains, verifier addresses, x402 caps. Read `runLevel`.
-2. `list_providers`, then `get_provider` for one provider: its flows, whether a flow is free (the gateway holds the key) or paid per node fetch, and ready-made feeds with a complete `apiConfig` and `sourceId`.
-3. `derive_source_id` for any `apiConfig` the user describes. It returns the canonical JSON so the preimage can be audited, and warnings about determinism.
+2. `list_providers`, then `get_provider` for one provider: its flows, whether a flow is free (the gateway holds the key) or paid per node fetch, and ready-made feeds with a complete, canonical `source` document and its `sourceId`.
+3. `derive_source_id` for any `source` the user describes. It validates it (a rejection names the field's path), returns the canonical JSON so the preimage can be audited, the declared output, and warnings about determinism.
 4. `describe_feed` or `get_latest_value` with a `submitter` to read a feed. `describe_access` with an `owner` to see whether a wallet has a subscription or is a delegate.
 5. `quote_source_payment` to price a paywalled source, and `get_x402_status` to price an x402 round.
+6. For a source with a `policy`: `analyze_source` says what it can conclude (its candidates, the reasons it can be INCONCLUSIVE, the fallback words it would sign, warnings), and `simulate_source` evaluates it over inputs you supply on the gateway, for example one venue down (`{"error": "fetch"}`) or a stale price in its body, so the user sees the outcome and the fallback before paying for a round.
 
 Nothing here signs or spends.
 
 ## Get a signed value (local server, live or dry-run)
 
-1. `derive_source_id`. Fix any determinism warning before paying for a round (see `references/apiconfig.md`).
+1. `derive_source_id`. Fix any determinism warning before paying for a round (see `references/source.md`).
 2. Choose how the round is paid:
    - **Subscription:** `describe_access` with the signer's address shows whether a subscription is active. Use `execute_subscription_round`.
    - **x402 pay-per-request:** no setup. `get_x402_status` for the quoted price, balance and the remaining daily budget. Use `execute_x402_round`.
 3. **Preview first.** Call the round tool with `dryRun: true`. Show the user the preview: source, quorum, payment path, price. For x402 the preview verifies the gateway's payment terms without signing.
 4. Only if the user agrees and `runLevel` is `live`, call it again without `dryRun`. Under `dry-run` the server will not go live; tell the user instead of retrying.
-5. Keep the whole result. It carries the signed attestation and prebuilt verifier arguments for each chain you asked for (`chains`).
+5. Keep the whole result. It carries the signed attestation and prebuilt verifier arguments for each chain you asked for (`chains`). For a `keccak256` output it also carries `valuePreimage`, the only copy of the bytes the signed hash covers: keep it with the attestation.
 
-Quorum: `signaturesRequired` must be at least the protocol minimum (currently 3). Tolerance-mode sources need at least 3.
+Quorum: `signaturesRequired` must be at least the protocol minimum. Tolerance-mode sources (`aggregation` set, output `int256`) need at least 3.
 
 ## Settle on Solana
 
@@ -50,10 +51,38 @@ If `autoSubmit` fails, the round result is still returned in full. Keep it and c
 
 `get_provider` tells you each flow's access mode:
 
-- **Key held by the gateway (free to you).** Pass the feed's `apiConfig` to `execute_subscription_round` **unchanged**, with `signaturesRequired` of at least 3. Adding a header or key changes the `sourceId` and is refused.
+- **Key held by the gateway (free to you).** Pass the feed's `source` to `execute_subscription_round` **unchanged**, with `signaturesRequired` of at least 3. Adding a header or key changes the `sourceId` and is refused. A payment or a provider credential needs a source with exactly one http input.
 - **Paid per node fetch.** Every node that fetches is paid. Call `quote_source_payment` for price and worst case, then `execute_subscription_round` with `sourcePayment: { maxSpendUsdc }` set to a value that covers the worst case. Paying is off unless the server has a payer wallet and an allowed network, and a paywalled source called without `sourcePayment` is never paid. There is no automatic retry once payment is signed.
 
 Describe provider values as attested provider quotes: Molpha attests what the endpoint returned, not that the price is right. `get_provider` returns the provider's own disclosure.
+
+## On-chain data: Molpha Data templates
+
+For common on-chain values (token supply and balances, pool prices and TWAPs, LST rates, vault share prices,
+lending rates and health factors) do not write a source by hand: a template builds one.
+
+1. `list_data_templates` (optionally `chain`, `class`): every template, its parameters and its tool.
+2. Call the template's tool, or `read_data` with `template` and `params`. The answer is the derived `source`, its
+   `sourceId` and a dry-run: whether the nodes could produce the value now, per input. It never contains the value
+   (Molpha Data values only come signed). These tools sign and spend nothing, on every server.
+3. For a value a contract can verify, call `execute_data_round` with the same `template` and `params` (and
+   `payment: "x402"` to pay per round). The template is derived by the gateway, re-hashed on this server, and run
+   through `execute_subscription_round` or `execute_x402_round`, so the dry-run lock and the spend caps apply. The
+   answer's `round` is that tool's output: pass it to `submit_attestation` or `build_verifier_calldata` as usual.
+   On the hosted server, pass the read tool's `source` to `execute_subscription_round` (with a session) or
+   `prepare_x402_round` instead.
+
+| Tool | Value |
+|---|---|
+| `get_token_supply`, `get_balance`, `get_token_snapshot` | supply; a wallet's balance; supply, decimals and authorities under one signature |
+| `get_pool_price`, `get_median_price`, `get_pool_twap`, `get_pool_reserve`, `get_pool_snapshot`, `get_curve_oracle_price` | spot price, median of 2 to 4 pools, mean tick, one side's reserve, pool state, Curve EMA |
+| `get_lst_rate`, `get_vault_share_price` | LST exchange rate, ERC-4626 assets per share |
+| `get_aave_reserve`, `get_aave_totals`, `get_aave_health_factor`, `get_aave_liquidation_distance` | Aave v3 and Spark rates, totals and utilization, health, distance to liquidation |
+| `get_morpho_market`, `get_morpho_health_factor` | Morpho Blue totals and utilization, health |
+| `compare_oracles`, `reconcile_supply`, `get_chain_head`, `get_storage_slot` | Chainlink or Pyth deviation, bridged supply against its lockbox, pinned block, a storage slot |
+
+A snapshot's `payload` is what is signed (as keccak256); its `fields` are the service's decoding, not signed.
+Prices name their quote token: there is no USD.
 
 ## Hosted server flows
 
@@ -90,9 +119,13 @@ Sign exactly what was returned, unchanged. Do not broadcast the x402 transfer yo
 | `source_payment_disabled` | No payer wallet or allowed network configured | Explain the server settings; do not ask for the key in chat |
 | `payment_outcome_unknown` | A payment may have settled | Stop. Do not pay again. Check the memo in the signer's USDC account |
 | `guardrail_exceeded` | A configured cap was reached | Report it; wait or let the user change the cap |
-| `determinism_rejected` | The source looks live-drifting | Use a settled source, or tolerance mode (`references/apiconfig.md`) |
+| `determinism_rejected` | The source looks live-drifting | Use a settled source, a pinned chain read, or tolerance mode (`references/source.md`) |
+| `invalid_source` | The source document was rejected; `details.path` names the field (a number written as a number, a missing key, an unknown key) | Fix that field and call `derive_source_id` again. Nothing was sent or spent |
 | `round_conflict` | HTTP 409: this wallet already has a round for this feed (the same source and quorum) in the current 100 ms tick, or an x402 payment already reserved a round. Requests in one tick share a round; a feed runs at most 10 rounds per second | Wait at least 100 ms, then call again for a new round. An x402 call signs a new payment |
+| `source_failed` | HTTP 503 with a node's stage and reason (`fetching data`, `source assertion`, `parsing source`, ...): the nodes could not produce a value from the source | Fix the source or wait for the upstream; the same request fails the same way. Nothing was settled |
 | `round_timeout` | HTTP 503: usually the gateway's own capacity limit (`gateway at capacity`; nothing was reserved), otherwise too few nodes completed the round. Or the upstream timed out | Wait; do not retry at once. The round may still complete: read state before any retry |
 | `invalid_config` | A setting is wrong, often the gateway URL or authority | Report the message |
+| `invalid_data_request` | Molpha Data refused a template's parameters (`details.serviceCode`: `PARAM_INVALID`, `NOT_FOUND`, ...) | Check the parameters with `list_data_templates` |
+| `data_unavailable` | Molpha Data is rate limiting or could not reach a chain (`details.retryAfterSeconds`) | Wait, then call again |
 | `session_invalid`, `sign_in_rejected` | Hosted sign-in expired or was refused | Call `begin_session` again |
 | `invalid_challenge`, `payment_expired`, `transaction_expired` | Hosted prepare output is stale or altered | Call the prepare tool again |
