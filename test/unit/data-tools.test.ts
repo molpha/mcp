@@ -1,7 +1,7 @@
 /**
- * Molpha Data tools. The service is faked with a stubbed fetch answering with real responses of a service
- * that read mainnet (test/fixtures/data, 2026-11-11); signed reads run the real execute_subscription_round with a
- * faked SDK gateway.
+ * Molpha Data tools. The gateway's /v1/data routes are faked with a stubbed fetch answering with real responses
+ * of gateway.molpha.io (test/fixtures/data, 2026-12-01: derive and dry-run, free); signed reads run the real
+ * execute_subscription_round with a faked SDK gateway.
  */
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -14,9 +14,9 @@ import { callTool, callToolError, callToolRaw, collectTools } from "./tool-harne
 const fixture = (name: string): Record<string, any> =>
   JSON.parse(readFileSync(new URL(`../fixtures/data/${name}`, import.meta.url), "utf8"));
 
-const unsignedPrice = fixture("unsigned-pool-price.json");
+const priceDryRun = fixture("dry-run-pool-price.json");
 const derived = fixture("derive-aave-reserve.json");
-const snapshot = fixture("unsigned-token-snapshot-solana.json");
+const snapshotDryRun = fixture("dry-run-token-snapshot.json");
 
 type Answer = { status?: number; body: unknown };
 
@@ -65,21 +65,35 @@ describe("the data tool surface", () => {
   });
 });
 
-describe("unsigned reads", () => {
-  it("returns the service's read with its source, re-hashed", async () => {
+describe("the Molpha Data URL", () => {
+  it("defaults to the first gateway's /v1/data, and MOLPHA_DATA_URL replaces it", () => {
+    expect(loadConfig({ GATEWAY_ENDPOINTS: "https://gw.test/,https://other.test" }).dataUrl).toBe("https://gw.test/v1/data");
+    expect(loadConfig({ GATEWAY_ENDPOINTS: "https://gw.test", MOLPHA_DATA_URL: "http://data.test/v1/data/" }).dataUrl).toBe("http://data.test/v1/data");
+  });
+});
+
+describe("read tools: the derived source and a dry-run, never a value", () => {
+  it("returns the gateway's derived source, re-hashed, and the nodes' dry-run status", async () => {
     const { dependencies } = context({ MOLPHA_DATA_API_KEY: "client-key-0000000001" });
-    const calls = useService(() => ({ body: unsignedPrice }));
+    const calls = useService(() => ({ body: priceDryRun }));
     const out = await callTool("get_pool_price", { chain: "ethereum", pool: "0x88e6a0c2ddd26feeb64f039a2c41296fcb3f5640" }, dependencies);
-    expect(out).toMatchObject({ sourceId: unsignedPrice.source.sourceId, value: unsignedPrice.data.value, next: expect.stringContaining("execute_data_round") });
-    expect(calls[0]!.url).toBe("http://data.test/v1/read");
-    expect(calls[0]!.body).toEqual({ template: "dex.pool.price@1", params: { chain: "ethereum", pool: "0x88e6a0c2ddd26feeb64f039a2c41296fcb3f5640" }, attest: false });
+    expect(out).toMatchObject({
+      template: "dex.pool.price@2",
+      sourceId: priceDryRun.sourceId,
+      dryRun: { status: "ok" },
+      next: expect.stringContaining("execute_data_round")
+    });
+    expect(out).not.toHaveProperty("value");
+    expect(String(out.next)).toMatch(/no unsigned value/);
+    expect(calls[0]!.url).toBe("http://data.test/dry-run");
+    expect(calls[0]!.body).toEqual({ template: "dex.pool.price@2", params: { chain: "ethereum", pool: "0x88e6a0c2ddd26feeb64f039a2c41296fcb3f5640" } });
     expect(calls[0]!.headers["x-api-key"]).toBe("client-key-0000000001");
   });
 
-  it("passes a template's own maxAge to the service as a parameter, as a string", async () => {
+  it("passes a template's own maxAge to the gateway as a parameter, as a string", async () => {
     // compare_oracles has a feed-staleness parameter named maxAge; it must reach the template, never a signing option.
     const { dependencies } = context();
-    const calls = useService(() => ({ body: unsignedPrice }));
+    const calls = useService(() => ({ body: priceDryRun }));
     await callToolRaw("compare_oracles", { chain: "base", a: "chainlink:0x71", b: "pyth:0xff", maxAge: "3600" }, dependencies);
     expect(calls[0]!.body.params).toMatchObject({ maxAge: "3600" });
     for (const t of DATA_CATALOG) {
@@ -88,24 +102,21 @@ describe("unsigned reads", () => {
     }
   });
 
-  it("returns a snapshot's payload, layout and decoded fields", async () => {
+  it("returns a snapshot template's layout", async () => {
     const { dependencies } = context();
-    useService(() => ({ body: snapshot }));
+    useService(() => ({ body: snapshotDryRun }));
     const out = await callTool("get_token_snapshot", { chain: "solana", token: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v" }, dependencies);
-    expect(out).toMatchObject({ payload: snapshot.payload, fields: snapshot.fields });
+    expect(out).toMatchObject({ sourceId: snapshotDryRun.sourceId, layout: snapshotDryRun.layout, dryRun: { status: "ok" } });
   });
 
-  it("refuses a source that does not hash to its sourceId, and a payload that does not hash to its value", async () => {
+  it("read_data takes a template by id, and refuses a source that does not hash to its sourceId", async () => {
     const { dependencies } = context();
-    const bad = structuredClone(unsignedPrice);
-    bad.source.config.output.decimals = "17";
+    useService(() => ({ body: priceDryRun }));
+    expect(await callTool("read_data", { template: "dex.pool.price", params: { chain: "ethereum" } }, dependencies)).toMatchObject({ sourceId: priceDryRun.sourceId });
+    const bad = structuredClone(priceDryRun);
+    bad.source.output.decimals = bad.source.output.decimals === "17" ? "16" : "17";
     useService(() => ({ body: bad }));
     expect(JSON.stringify(await callToolError("get_pool_price", { chain: "ethereum", pool: "0x88e6a0c2ddd26feeb64f039a2c41296fcb3f5640" }, dependencies))).toMatch(/hashes to/);
-
-    const badPayload = structuredClone(snapshot);
-    badPayload.payload = badPayload.payload.replace(/.$/, (c: string) => (c === "0" ? "1" : "0"));
-    useService(() => ({ body: badPayload }));
-    expect(JSON.stringify(await callToolError("get_token_snapshot", { chain: "solana", token: "x" }, dependencies))).toMatch(/payload that does not hash to its value/);
   });
 
   it("maps the service's refusals to this server's codes", async () => {
@@ -125,13 +136,13 @@ describe("unsigned reads", () => {
 describe("execute_data_round", () => {
   it("derives at the service, then runs the round through execute_subscription_round", async () => {
     const { dependencies, gateway } = context();
-    const calls = useService((path) => (path === "/v1/sources/derive" ? { body: derived } : { status: 500, body: {} }));
+    const calls = useService((path) => (path === "/derive" ? { body: derived } : { status: 500, body: {} }));
     const out = await callTool(
       "execute_data_round",
       { template: "lending.aave.reserve", params: { chain: "ethereum", asset: "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48" }, chains: ["solana"], maxAge: 60 },
       dependencies
     );
-    expect(calls.map((c) => new URL(c.url).pathname)).toEqual(["/v1/sources/derive"]);
+    expect(calls.map((c) => c.url)).toEqual(["http://data.test/derive"]);
     expect(calls[0]!.body).toEqual({ template: "lending.aave.reserve", params: { chain: "ethereum", asset: "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48" } });
     expect(out).toMatchObject({ sourceId: derived.sourceId, template: "lending.aave.reserve@1" });
     expect((out.round as Record<string, unknown>).payment).toBe("subscription");
