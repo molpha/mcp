@@ -399,6 +399,7 @@ Make no writes and spend nothing.
 
 - Treat the **signed attestation** as the trust anchor, not the bare value.
 - `build_verifier_calldata` doesn't verify anything. Your agent or contract calls `verify()` on EVM or Starknet.
+- Verifier args carry `maxAge` (seconds), the freshness window `verify()` applies. When you don't pass one, it is 3600, so an older attestation is refused as stale. Pass your own window; `0` turns the check off and a correctly signed attestation of any age then verifies.
 - Solana feeds are keyed by `(sourceId, signaturesRequired, submitter)`. Each submitting wallet maintains its own feed.
 - Keep secrets out of chat and out of version control. Prefer Privy or Turnkey for anything that runs unattended.
 - The testnet verifier addresses may change between releases, and the EVM address the SDK reports can be a fallback for an older interface. The skill says how to check; do not treat a `get_capabilities` address as audited.
