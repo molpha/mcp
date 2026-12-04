@@ -127,10 +127,14 @@ export interface HostedTool {
 export function hostedToolServer(server: ToolServer, catalog: Map<string, HostedTool>, onResult: (name: string, result: JsonToolResult) => void, lifecycle?: RequestLifecycle): ToolServer {
   return { registerTool(name, config, handler) {
     catalog.set(name, { schema: z.object(config.inputSchema) });
+    // The hosted notes are plain strings. A tool with its own `warnings` (analyze_source: {code, path, meaning}[])
+    // keeps them, and the notes go under `hostedWarnings`: extending the schema would replace the tool's field and
+    // fail every result that carries it.
+    const warningsKey = "warnings" in config.outputSchema.shape ? "hostedWarnings" : "warnings";
     return server.registerTool(name, {
       ...config,
       description: `${config.description}\nHosted mode: this server holds no keys and accepts no credentials. Anything that needs a signature is returned for the caller's own wallet to sign. Daily caps are disabled by default; set limits in the wallet's own policy.`,
-      outputSchema: config.outputSchema.extend({ warnings: z.array(z.string()).optional() })
+      outputSchema: config.outputSchema.extend({ [warningsKey]: z.array(z.string()).optional() })
     }, async (args: Record<string, unknown>) => {
       let result: JsonToolResult;
       try { result = sanitizeToolResult(await handler(args), lifecycle); }
@@ -143,7 +147,7 @@ export function hostedToolServer(server: ToolServer, catalog: Map<string, Hosted
         warnings.push("This source has {{secret.*}} placeholders, but the hosted server accepts no secrets (no encryptSecrets): a round run here would send them unfilled. Use self-hosted mode with a signer for private sources.");
       }
       if (warnings.length > 0) {
-        result.structuredContent = { ...result.structuredContent, warnings };
+        result.structuredContent = { ...result.structuredContent, [warningsKey]: warnings };
         result.content = [{ type: "text", text: JSON.stringify(result.structuredContent) }];
       }
       onResult(name, result);

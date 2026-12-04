@@ -232,6 +232,50 @@ describe("tier behavior and isolation", () => {
     const plain = await app.call("derive_source_id", { source: priceSource({ url: "https://example.com/finalized", path: "$.value", headers: { accept: "application/json" } }).doc });
     expect(plain.body.result.structuredContent).not.toHaveProperty("warnings");
   });
+  it("keeps analyze_source's own warnings, and puts the hosted notes beside them", async () => {
+    const app = await start();
+    const venue = (host: string, headers: Record<string, string> = {}) => ({
+      kind: "http",
+      read: { method: "GET", url: `https://${host}/p`, headers, body: null },
+      decode: { format: "json", fields: { price: { path: "$.price" } } }
+    });
+    const candidate = (name: string) => ({ role: "corroborating", value: { ref: `${name}.price` }, weight: null, rules: [], onError: "disqualify" });
+    const policySource = (headers?: Record<string, string>) => ({
+      v: "1",
+      aggregation: null,
+      assert: [{ op: "gte", args: [{ ref: "$out" }, { const: "0" }] }],
+      inputs: { a: venue("a.example.com", headers), b: venue("b.example.com") },
+      policy: {
+        candidates: { a: candidate("a"), b: candidate("b") },
+        combine: { op: "median", minQualifying: "2", maxSpreadBps: null, order: null },
+        independence: "distinctHosts",
+        inconclusiveIf: [],
+        inconclusive: { fallback: { const: "-1" } }
+      },
+      transform: { ref: "$agg" },
+      output: { type: "int256", decimals: "2" }
+    });
+    // A policy source always carries analysis warnings ({code, path, meaning}); they used to fail the hosted output schema.
+    const plain = await app.call("analyze_source", { source: policySource() });
+    expect(plain.body.result.isError).toBeFalsy();
+    const own = plain.body.result.structuredContent.warnings as { code: string; meaning: string }[];
+    expect(own.find(w => w.code === "exactComposite")?.meaning).toMatch(/tolerance/);
+    expect(plain.body.result.structuredContent).not.toHaveProperty("hostedWarnings");
+    // The hosted credential note goes beside the tool's own warnings, not over them.
+    const withCredentials = await app.call("analyze_source", { source: policySource({ authorization: canary }) });
+    expect(withCredentials.body.result.isError).toBeFalsy();
+    expect(withCredentials.body.result.structuredContent.warnings).toEqual(own);
+    expect(withCredentials.body.result.structuredContent.hostedWarnings).toEqual([expect.stringContaining("self-hosted")]);
+    expect(JSON.stringify(app.logs)).not.toContain(canary);
+    // The advertised output schema matches what is sent.
+    const tools = (await app.rpc("tools/list")).body.result.tools as Array<{ name: string; outputSchema: { properties: Record<string, { type?: string; items?: { type?: string } }> } }>;
+    const analyze = tools.find(tool => tool.name === "analyze_source")!;
+    expect(analyze.outputSchema.properties.warnings?.items?.type).toBe("object");
+    expect(analyze.outputSchema.properties.hostedWarnings?.items?.type).toBe("string");
+    const derive = tools.find(tool => tool.name === "derive_source_id")!;
+    expect(derive.outputSchema.properties.warnings?.items?.type).toBe("string");
+    expect(derive.outputSchema.properties).not.toHaveProperty("hostedWarnings");
+  });
 });
 
 describe("privacy and lifecycle", () => {
