@@ -219,7 +219,8 @@ describe("execute_subscription_round", () => {
         payload: { sourceId: `0x${flatResult.sourceId}`, value: `0x${flatResult.valuePacked}` },
         signature: { signersBitmap: `0x${"0".repeat(63)}4` }
       },
-      verifierArgs: { evm: {}, starknet: {} },
+      // No maxAge given: the round's verifier args carry the default freshness window, not 0 (no check).
+      verifierArgs: { evm: { args: { maxAge: "3600" } }, starknet: { args: { maxAge: 3600 } } },
       submitted: { chain: "solana", action: "submit_attestation", submitter: signer, feed: feedPda }
     });
     expect(solana.submitAttestation).toHaveBeenCalledOnce();

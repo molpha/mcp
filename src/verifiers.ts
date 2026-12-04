@@ -27,9 +27,18 @@ export function getVerifierMetadata(config: MolphaConfig, includeAbi = false): V
   };
 }
 
+/**
+ * The `verify(attestation, maxAge)` window, in seconds, that verifier args carry when the caller sets none.
+ * A non-zero default fails closed: forwarded calldata refuses an old attestation (`R_STALE`) instead of
+ * accepting a correctly signed attestation of any age. An hour leaves room for an agent to forward a fresh
+ * round. An explicit 0 still disables the check.
+ */
+export const DEFAULT_VERIFIER_MAX_AGE_SECONDS = 3600;
+
 export interface VerifierArgOptions {
   /**
-   * `verify(attestation, maxAge)` freshness bound in seconds, for EVM and Starknet; 0 disables it.
+   * `verify(attestation, maxAge)` freshness bound in seconds, for EVM and Starknet. Omitted means
+   * DEFAULT_VERIFIER_MAX_AGE_SECONDS; an explicit 0 disables the check.
    * A valid signature does not replace the consumer's own freshness policy, so callers should set one.
    */
   maxAge?: number | undefined;
@@ -42,7 +51,7 @@ export function buildVerifierArgs(result: unknown, options: VerifierArgOptions =
 } {
   const errors: Array<{ target: string; message: string }> = [];
   const attestation = toSdkAttestation(result as Record<string, unknown>);
-  const bound = { maxAge: options.maxAge ?? 0 };
+  const bound = { maxAge: options.maxAge ?? DEFAULT_VERIFIER_MAX_AGE_SECONDS };
   const evm = callBuilder("buildEvmVerifierArgs", attestation, errors, bound);
   const starknet = callBuilder("buildStarknetVerifierArgs", attestation, errors, bound);
 

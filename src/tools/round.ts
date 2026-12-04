@@ -10,7 +10,7 @@ import { normalizeSignedResult, signedArtifactSchema, toAttestationArtifact } fr
 import { type MolphaConfig } from "../config.js";
 import { settle } from "../errors.js";
 import { prepareSignedResult, submitSignedResult } from "../submit.js";
-import { buildVerifierArgsForChains, type ChainTarget } from "../verifiers.js";
+import { DEFAULT_VERIFIER_MAX_AGE_SECONDS, buildVerifierArgsForChains, type ChainTarget } from "../verifiers.js";
 import { submitFailure, submitOutcome, verifierArgs } from "./outputs.js";
 import { signaturesRequiredSchema, sourceIdSchema, sourceSchema } from "./schemas.js";
 
@@ -45,7 +45,14 @@ export const roundInputSchema = {
   sourceId: sourceIdSchema
     .optional()
     .describe("Optional guard: the round is refused unless source derives to this sourceId."),
-  maxAge: z.number().int().nonnegative().optional(),
+  maxAge: z
+    .number()
+    .int()
+    .nonnegative()
+    .optional()
+    .describe(
+      `verify(attestation, maxAge) freshness window in seconds that the returned EVM and Starknet verifier args carry. Omitted: ${DEFAULT_VERIFIER_MAX_AGE_SECONDS} (one hour), so forwarded calldata refuses an older attestation as stale. 0 disables the check: the stateless verifier then accepts a correctly signed attestation of any age. Set it to your own freshness policy.`
+    ),
   chains: z.array(z.enum(["evm", "starknet", "solana"])).min(1),
   autoSubmit: z
     .boolean()

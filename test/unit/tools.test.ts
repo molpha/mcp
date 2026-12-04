@@ -5,6 +5,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { describe, expect, it } from "vitest";
 import { signedArtifactSchema, toAttestationArtifact } from "../../src/artifacts.js";
 import { registerTools } from "../../src/tools/index.js";
+import { DEFAULT_VERIFIER_MAX_AGE_SECONDS } from "../../src/verifiers.js";
 import { CANONICAL_VECTORS } from "./source-vectors.js";
 import { GOLDEN_CANONICAL, GOLDEN_SOURCE_ID, priceSource } from "./sources.js";
 import { DATA_READ_TOOL_NAMES, DATA_TOOL_NAMES, callTool, callToolError, collectTools } from "./tool-harness.js";
@@ -352,7 +353,8 @@ describe("build_verifier_calldata", () => {
               },
               signature: { signersBitmap: "4" }
             },
-            maxAge: "0"
+            // No maxAge given: the args fail closed with the default window, not 0 (no freshness check).
+            maxAge: String(DEFAULT_VERIFIER_MAX_AGE_SECONDS)
           }
         }
       }
@@ -361,11 +363,18 @@ describe("build_verifier_calldata", () => {
     // said `timestamp`); the value is the same either way.
     const evmPayload = (evm.verifierArgs as { evm: { args: { attestation: { payload: Record<string, unknown> } } } }).evm.args.attestation.payload;
     expect(String(evmPayload.timestamp ?? evmPayload.timestamp)).toBe(String(flatResult.timestamp));
-    expect(String(evm.note)).toContain("no freshness check");
+    expect(DEFAULT_VERIFIER_MAX_AGE_SECONDS).toBe(3600);
+    expect(String(evm.note)).toContain(`default ${DEFAULT_VERIFIER_MAX_AGE_SECONDS} s`);
+    expect(String(evm.note)).not.toContain("no freshness check");
+    const evmOff = await callTool("build_verifier_calldata", { attestation, chain: "evm", maxAge: 0 });
+    expect(evmOff).toMatchObject({ verifierArgs: { evm: { args: { maxAge: "0" } } } });
+    expect(String(evmOff.note)).toContain("no freshness check");
     const evmBounded = await callTool("build_verifier_calldata", { attestation, chain: "evm", maxAge: 300 });
     expect(evmBounded).toMatchObject({ verifierArgs: { evm: { args: { maxAge: "300" } } } });
     expect((evm.verifierArgs as Record<string, unknown>).errors).toBeUndefined();
-    expect(starknet).toMatchObject({ chain: "starknet", verifierArgs: { starknet: { args: { attestation: { payload: { registry_version: 7 } }, maxAge: 0 } } } });
+    expect(starknet).toMatchObject({ chain: "starknet", verifierArgs: { starknet: { args: { attestation: { payload: { registry_version: 7 } }, maxAge: DEFAULT_VERIFIER_MAX_AGE_SECONDS } } } });
+    const starknetOff = await callTool("build_verifier_calldata", { attestation, chain: "starknet", maxAge: 0 });
+    expect(starknetOff).toMatchObject({ verifierArgs: { starknet: { args: { maxAge: 0 } } } });
     const bounded = await callTool("build_verifier_calldata", { attestation, chain: "starknet", maxAge: 300 });
     expect(bounded).toMatchObject({ verifierArgs: { starknet: { args: { maxAge: 300 } } } });
     expect(String(bounded.note)).not.toContain("no freshness check");
