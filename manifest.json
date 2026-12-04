@@ -218,6 +218,38 @@
     {
       "name": "execute_data_round",
       "description": "Run a Molpha Data template (or raw source) as a threshold-signed round through execute_subscription_round or execute_x402_round, with their dry-run lock and spend caps."
+    },
+    {
+      "name": "list_market_templates",
+      "description": "The prediction-market templates create_market builds from (a Hyperliquid candle close pinned by its start time), the limits a new market must meet, and this server's market caps."
+    },
+    {
+      "name": "list_markets",
+      "description": "Live pm-AMM markets settled by Molpha: status, YES price, rule, close and resolvable-from times, and whether each is pinned to a fixed data point."
+    },
+    {
+      "name": "describe_market",
+      "description": "One market: its rule, bound source, pinned flag, prices, times, the quorum a resolving round needs, the settling event, and a wallet's position."
+    },
+    {
+      "name": "quote_market_trade",
+      "description": "Expected output and fee for buying or selling YES/NO shares of a market; simulated for a wallet when it can be."
+    },
+    {
+      "name": "create_market",
+      "description": "Create a YES/NO market from template parameters only (perp, candle, rule), so its source is pinned to one candle's close; one v1 transaction, optional liquidity."
+    },
+    {
+      "name": "trade_market",
+      "description": "Buy or sell YES/NO shares of a pinned market with a slippage bound; refuses unpinned or closed markets and trades above the cap."
+    },
+    {
+      "name": "resolve_market",
+      "description": "Settle a pinned market after its candle closes: free source preview, one x402-paid Molpha round, the program's checks, then resolve."
+    },
+    {
+      "name": "redeem_market",
+      "description": "Claim winning shares after resolution, or burn matched YES+NO pairs before it."
     }
   ],
   "compatibility": {

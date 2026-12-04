@@ -111,3 +111,21 @@ export const DATA_WRITE_TOOL_NAMES = ["execute_data_round"];
 
 /** Every Molpha Data tool of a signing server. */
 export const DATA_TOOL_NAMES = [...DATA_READ_TOOL_NAMES, ...DATA_WRITE_TOOL_NAMES].sort();
+
+/** Prediction-market reads, on every server. */
+export const MARKET_READ_TOOL_NAMES = ["describe_market", "list_market_templates", "list_markets", "quote_market_trade"];
+
+/** Prediction-market writes signed by the stdio server's own signer. */
+export const MARKET_WRITE_TOOL_NAMES = ["create_market", "redeem_market", "resolve_market", "trade_market"];
+
+/** The hosted server's split of the market writes around the caller's wallet. */
+export const MARKET_HOSTED_TOOL_NAMES = [
+  "prepare_create_market",
+  "prepare_redeem_market",
+  "prepare_resolve_market",
+  "prepare_trade_market",
+  "send_market_transaction"
+];
+
+/** Every market tool of a signing server. */
+export const MARKET_TOOL_NAMES = [...MARKET_READ_TOOL_NAMES, ...MARKET_WRITE_TOOL_NAMES].sort();

@@ -18,8 +18,10 @@ Every operation that needs a signature is therefore split into a step that prepa
 | Subscription round | `begin_session` → `complete_session` → `execute_subscription_round` | One text message, once per session |
 | x402 pay-per-request round | `prepare_x402_round` → `execute_x402_round` | One USDC transfer transaction per round (not broadcast) |
 | Solana attestation submit | `prepare_submit_attestation` → `send_signed_transaction` (or broadcast it yourself) | One `submit_attestation` transaction |
+| Prediction market create, trade, redeem | `prepare_create_market` / `prepare_trade_market` / `prepare_redeem_market` → `send_market_transaction` (or broadcast it yourself) | One market transaction (the create is a v1 transaction) |
+| Prediction market resolve | `prepare_x402_round` → `execute_x402_round` → `prepare_resolve_market` → `send_market_transaction` | The round's USDC transfer, then one `resolve` transaction |
 
-The remaining tools need no signature: `get_capabilities`, `derive_source_id`, `analyze_source`, `simulate_source`, `build_verifier_calldata`, `describe_feed`, `get_latest_value`, `describe_access`, `get_x402_status`, `list_providers`, `get_provider`, `quote_source_payment`. `describe_feed` and `get_latest_value` need an explicit `submitter`, and `get_x402_status` reports a balance only for a `payer` you name: the server has no wallet of its own to default to.
+The remaining tools need no signature: `get_capabilities`, `derive_source_id`, `analyze_source`, `simulate_source`, `build_verifier_calldata`, `describe_feed`, `get_latest_value`, `describe_access`, `get_x402_status`, `list_providers`, `get_provider`, `quote_source_payment`, and the prediction-market reads `list_market_templates`, `list_markets`, `describe_market` and `quote_market_trade`. `describe_feed` and `get_latest_value` need an explicit `submitter`, and `get_x402_status` reports a balance only for a `payer` you name: the server has no wallet of its own to default to.
 
 Requests that still carry the removed `X-Molpha-*` signer headers, or anything shaped like a wallet secret in any header, are refused with `400` before the request is read. Private API secrets (`encryptSecrets`) are refused too: they must not pass through a shared server. Run the local server for those (`npx -y @molpha/mcp`, see [integration.md](integration.md)), where a local keypair, Privy or Turnkey signer is still supported.
 
@@ -51,9 +53,20 @@ Sign `unsignedTransaction` with the payer's wallet and **do not broadcast it**: 
 - Rounds run on a fixed 100 ms tick: requests for one feed (the same source and quorum) inside one tick share a round, a feed runs at most 10 rounds per second, and one wallet gets at most one round per tick for a feed. A request that lands in a tick where the wallet already has a round is answered with HTTP 409 before anything is reserved. `execute_x402_round` and `execute_subscription_round` repeat it once, one full tick later; an x402 round resends the same payment, which a 409 leaves unspent. A request refused again fails with `round_conflict`.
 - The server builds the transaction the wallet signs. Check `summary` against your wallet's own view of the transaction, and set a wallet-side policy that allowlists the treasury token account and the USDC mint with a per-transaction cap. The per-round ceiling `MOLPHA_X402_MAX_PRICE_USDC` applies at both steps.
 
+### Prediction markets: prepare, sign, send
+
+YES/NO pm-AMM markets on Solana devnet that settle on a Molpha round; see [reference.md](reference.md#prediction-markets) for the model. Every prepare tool takes the caller's `wallet` and returns `unsignedTransaction` (wire bytes with empty signature slots), `messageBytes` (what the wallet signs, for wallets that sign raw bytes), its `version`, a `summary` and a `challenge`.
+
+- `prepare_create_market` takes template parameters only (`coin`, `interval`, `closesAt`, `op`, `threshold`, ...), so the market's source is always pinned to one candle's close. It is one **v1** transaction (bind the source, create the market, optional liquidity): a wallet that cannot read v1 messages signs `messageBytes` and puts the signature in the first slot. The caller's wallet pays about 0.1 SOL of rent budget (mostly returned) and the liquidity.
+- `prepare_trade_market` and `prepare_redeem_market` return v0 transactions. Both refuse a market whose source is not a template's (`unpinned_market`).
+- To resolve: `describe_market` gives the market's `source` and `signaturesRequiredToResolve`; run that round with `prepare_x402_round` / `execute_x402_round`, then pass its output unchanged as `result` to `prepare_resolve_market`, which checks it against the market's binding as the program will (source, quorum, observe_after, void values) before returning the `resolve` transaction.
+- `send_market_transaction({ challenge, signedTransaction })` sends only the prepared transaction: the same message bytes, valid signatures from the prepared signers. A challenge or blockhash older than about a minute answers `transaction_expired`.
+
+The local server's market caps (`MOLPHA_MARKET_MAX_*`) do not apply here: the caller's wallet signs every transaction itself.
+
 ### Challenges
 
-`challenge` values are opaque state the server hands back to itself through the caller, authenticated with HMAC-SHA256 under `MOLPHA_HTTP_CHALLENGE_SECRET`. Nothing in one is secret. Every instance of a deployment must share the secret, so there is no generated fallback: without it `prepare_x402_round`, `execute_x402_round`, `prepare_submit_attestation` and `send_signed_transaction` answer `missing_config`, and a malformed value fails startup. `send_signed_transaction` sends only a transaction the server prepared; it is not a general relay.
+`challenge` values are opaque state the server hands back to itself through the caller, authenticated with HMAC-SHA256 under `MOLPHA_HTTP_CHALLENGE_SECRET`. Nothing in one is secret. Every instance of a deployment must share the secret, so there is no generated fallback: without it `prepare_x402_round`, `execute_x402_round`, `prepare_submit_attestation`, `send_signed_transaction`, the market prepare tools and `send_market_transaction` answer `missing_config`, and a malformed value fails startup. `send_signed_transaction` sends only a transaction the server prepared; it is not a general relay.
 
 To rotate: set `MOLPHA_HTTP_CHALLENGE_SECRET_PREVIOUS` to the old value and `MOLPHA_HTTP_CHALLENGE_SECRET` to the new one, deploy, and remove the previous value a few minutes later. Challenges live at most 90 seconds.
 

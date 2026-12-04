@@ -37,7 +37,16 @@ const OWN_CODES = new Set([
   "source_payment_disabled",
   "source_payment_refused",
   "dry_run_locked",
-  "invalid_source"
+  "invalid_source",
+  "invalid_input",
+  "markets_unavailable",
+  "market_not_found",
+  "unpinned_market",
+  "market_closed",
+  "market_not_resolvable",
+  "market_cap_exceeded",
+  "nothing_to_redeem",
+  "round_not_usable"
 ]);
 
 /** What to do next, for the own codes that have a clear next step. */
@@ -48,6 +57,16 @@ const OWN_REMEDIATION: Record<string, string> = {
     "Nothing was signed or paid. Call quote_source_payment to see the price, network and worst case, then retry with a sourcePayment.maxSpendUsdc that covers it, if it is within this server's caps.",
   invalid_source:
     "Fix the field named by details.path and send the source again. Every key of every object must be present (an absent optional is null) and every number must be a string, e.g. \"8\" and never 8. derive_source_id validates a source without a round, and the molpha skill's references/source.md has worked examples.",
+  unpinned_market:
+    "Do not trade, resolve or redeem this market through these tools: its source does not fix the data point in time, so whoever cranks it could choose the outcome. Markets made with create_market are always pinned; list_markets marks each market's pinned flag.",
+  market_not_resolvable:
+    "Wait until the time in the message (the source's data point is final then), or, if it is already resolved, call redeem_market.",
+  market_cap_exceeded:
+    "Nothing was signed. Use a smaller amount, or ask the user to raise the cap named in the message in the server's config.",
+  round_not_usable:
+    "The round was paid for but does not satisfy the market's binding, so it was not sent. details.retry says whether a later round may pass (for example a round signed before observe_after, or a fallback value).",
+  markets_unavailable:
+    "Point SOLANA_RPC at Solana devnet, or set MOLPHA_MARKETS_RESOLVER_PROGRAM and MOLPHA_MARKETS_COLLATERAL_MINT for the cluster in use.",
   dry_run_locked:
     "Retry with dryRun: true (or omit it) to preview. To run live, the user must set MOLPHA_DRY_RUN=false (or remove it) in the server's config and restart it; do not ask for a per-call override."
 };
@@ -100,7 +119,9 @@ export function normalizeError(error: unknown): NormalizedToolError {
       message: error instanceof Error ? error.message : "Invalid request",
       ...(ownCode === "invalid_source"
         ? { details: { path: typeof path === "string" ? path : "", ...(typeof errorClass === "string" ? { errorClass } : {}) } }
-        : {}),
+        : (error as { details?: unknown }).details !== undefined
+          ? { details: (error as { details?: unknown }).details }
+          : {}),
       ...(OWN_REMEDIATION[ownCode] ? { remediation: OWN_REMEDIATION[ownCode] } : {})
     };
   }

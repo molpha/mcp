@@ -40,6 +40,7 @@ A round returns a `value` and a signed attestation. Pass the attestation on, not
 | The task | Read |
 |---|---|
 | Use the MCP tools: explore, get a signed value, pay, settle, recover from an error | `references/mcp-workflows.md` |
+| Create, trade or resolve a prediction market settled by Molpha: `list_market_templates`, `create_market`, `list_markets`, `describe_market`, `quote_market_trade`, `trade_market`, `resolve_market`, `redeem_market` | `references/mcp-workflows.md` |
 | Get a common on-chain value (supply, balance, pool price, LST rate, lending rate, health factor) from a ready template: `list_data_templates`, `read_data`, `execute_data_round` | `references/mcp-workflows.md` |
 | Describe a data source: inputs and decoders, the transform, the output type, tolerance, determinism, worked examples | `references/source.md` |
 | Write a Solana program or client that reads a Molpha feed | `references/integrate-solana.md` |

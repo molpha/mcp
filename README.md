@@ -48,6 +48,7 @@ Anything that needs a signature is returned for your own wallet to sign, so each
 | Subscription round | `begin_session` → `complete_session` → `execute_subscription_round` | A text message, once per session |
 | x402 round | `prepare_x402_round` → `execute_x402_round` | A USDC transfer, not broadcast |
 | Solana submit | `prepare_submit_attestation` → `send_signed_transaction` | The submit transaction |
+| Prediction market | `prepare_create_market` / `prepare_trade_market` / `prepare_resolve_market` / `prepare_redeem_market` → `send_market_transaction` | The market transaction |
 
 `autoSubmit`, `dryRun` and `encryptSecrets` are not offered here. Set spending limits in the wallet's own policy, and use the local server for private API work.
 
@@ -143,6 +144,14 @@ With no signer configured the server starts **read-only** and offers only the re
 | `reconcile_supply` | Read | Bridged supply against its lockbox (`supply.reconcile@1`): A canonical token's balance locked in a bridge, less the total supply of its bridged copies on up to three other chains. |
 | `get_token_snapshot` | Read | Token snapshot (`token.snapshot@1`): A token's supply and decimals (EVM, Starknet) or its whole SPL mint (supply, decimals, mint and freeze authorities) under one signature. |
 | `get_token_supply` | Read | Token total supply (`token.supply@1`): The total supply of a token, in whole tokens, read from the token contract or the SPL mint. |
+| `list_market_templates` | Read | [Prediction-market](docs/reference.md#prediction-markets) templates, the limits a new market must meet, and this server's market caps. |
+| `list_markets` | Read | Live pm-AMM markets settled by Molpha: status, YES price, rule, times, and whether each is pinned to a fixed data point. |
+| `describe_market` | Read | One market: rule, bound source, pinned flag, prices, times, the quorum to resolve it, the settling event, and a wallet's position. |
+| `quote_market_trade` | Read | Expected output and fee of a YES/NO buy or sell. |
+| `create_market` | Spends SOL and USDC | Create a market from template parameters (perp, candle, rule): its source is pinned to that candle's close. Optional liquidity. |
+| `trade_market` | Spends USDC or shares | Buy or sell YES/NO shares of a pinned market with a slippage bound. |
+| `resolve_market` | Spends USDC | Settle a pinned market after its candle closes: free preview, one x402 round, then `resolve`. |
+| `redeem_market` | Write | Claim winning shares, or burn YES+NO pairs before resolution. |
 
 On `mcp.molpha.io` the one-call round and submit tools become prepare/sign/execute pairs ([above](#mcpmolphaio)). Every tool returns `structuredContent` and carries MCP annotations; see [Structured output and annotations](docs/reference.md#structured-output-and-annotations). For the source format, tolerance-mode aggregation and the full configuration table, see [docs/reference.md](docs/reference.md#sources).
 
@@ -169,7 +178,7 @@ npx -y @molpha/mcp@0.2.0 doctor
 ```
 <!-- /molpha:generated:doctor -->
 
-**Dry-run lock.** `MOLPHA_DRY_RUN=true` locks `execute_subscription_round`, `execute_x402_round` and `submit_attestation` to previews. A call with `dryRun: false` is refused with `dry_run_locked`, so going live is a change to the server's config, never to one tool call.
+**Dry-run lock.** `MOLPHA_DRY_RUN=true` locks `execute_subscription_round`, `execute_x402_round`, `submit_attestation` and the market writes to previews. A call with `dryRun: false` is refused with `dry_run_locked`, so going live is a change to the server's config, never to one tool call.
 
 **Subscription.** Subscribing debits USDC, so it is kept out of the MCP tools and runs as a CLI command with the same signer configuration. `--max-price-usdc` is a cap in USDC base units (6 decimals); drop `--dry-run` to subscribe, or use `extend` to extend one.
 

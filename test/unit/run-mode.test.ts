@@ -4,7 +4,7 @@ import type { RequestContext } from "../../src/clients.js";
 import { loadConfig } from "../../src/config.js";
 import { resolveRunMode } from "../../src/run-mode.js";
 import { buildMcpEnvBlock, validateSignerEnv } from "../../src/setup-validation.js";
-import { DATA_READ_TOOL_NAMES, DATA_TOOL_NAMES, callTool, collectTools } from "./tool-harness.js";
+import { DATA_READ_TOOL_NAMES, DATA_TOOL_NAMES, MARKET_READ_TOOL_NAMES, MARKET_TOOL_NAMES, callTool, collectTools } from "./tool-harness.js";
 
 
 const READ_TOOLS = [
@@ -20,7 +20,8 @@ const READ_TOOLS = [
   "list_providers",
   "quote_source_payment",
   "simulate_source",
-  ...DATA_READ_TOOL_NAMES
+  ...DATA_READ_TOOL_NAMES,
+  ...MARKET_READ_TOOL_NAMES
 ].sort();
 
 describe("resolveRunMode", () => {
@@ -54,8 +55,8 @@ describe("the read-only tool surface", () => {
     expect(collectTools({ readOnly: { reason: "test" } }).every((tool) => tool.config.annotations.readOnlyHint === true)).toBe(true);
   });
 
-  it("leaves the default surface at 15 tools plus the data tools", () => {
-    expect(collectTools()).toHaveLength(15 + DATA_TOOL_NAMES.length);
+  it("leaves the default surface at 15 tools plus the data and market tools", () => {
+    expect(collectTools()).toHaveLength(15 + DATA_TOOL_NAMES.length + MARKET_TOOL_NAMES.length);
   });
 });
 

@@ -6,8 +6,8 @@ Tool sequences for each level, spend safety, and error recovery. Tools are refer
 
 | Server | Tools |
 |---|---|
-| Read-only (no signer) | `get_capabilities`, `derive_source_id`, `analyze_source`, `simulate_source`, `describe_feed`, `get_latest_value`, `describe_access`, `get_x402_status`, `list_providers`, `get_provider`, `quote_source_payment`, `build_verifier_calldata` |
-| Local, with a signer | The read tools above, plus `execute_subscription_round`, `execute_x402_round`, `submit_attestation` |
+| Read-only (no signer) | `get_capabilities`, `derive_source_id`, `analyze_source`, `simulate_source`, `describe_feed`, `get_latest_value`, `describe_access`, `get_x402_status`, `list_providers`, `get_provider`, `quote_source_payment`, `build_verifier_calldata`, and the market reads `list_market_templates`, `list_markets`, `describe_market`, `quote_market_trade` |
+| Local, with a signer | The read tools above, plus `execute_subscription_round`, `execute_x402_round`, `submit_attestation`, and the market writes `create_market`, `trade_market`, `resolve_market`, `redeem_market` |
 | Hosted (holds no key) | The read tools, plus the split flows below. The caller's own wallet signs |
 
 On a read-only server, `describe_feed` and `get_latest_value` need an explicit `submitter` because there is no signer to default to.
@@ -84,6 +84,19 @@ lending rates and health factors) do not write a source by hand: a template buil
 A snapshot's `payload` is what is signed (as keccak256); its `fields` are the service's decoding, not signed.
 Prices name their quote token: there is no USD.
 
+## Prediction markets: create, trade, resolve
+
+YES/NO markets on pm-AMM (Solana devnet) that settle on a Molpha round. The market's source names one exact data point, a Hyperliquid candle by its start time, so the outcome is fixed the moment the candle closes and does not depend on who resolves it or when.
+
+1. `list_market_templates`: the templates, the limits (intervals, at least 10 minutes and at most 30 days ahead, quorum 2 to 64) and this server's caps.
+2. `create_market` with `dryRun: true`: a perp (`coin`), a candle (`interval`, `closesAt`, or omit it for the next one) and a rule (`op`, `threshold`). Show the user the name, rule, close and the simulation, then go live. Only template parameters reach the source: there is no way to pass a source document, so a market made here is always pinned.
+3. `list_markets` / `describe_market`: status, YES price, `pinned`, and a wallet's position. `quote_market_trade` prices a buy or sell.
+4. `trade_market` (preview first): buy or sell YES/NO with a slippage bound.
+5. After `resolvableFrom` (one minute after the close): `resolve_market` with `dryRun: true` previews the source for free and quotes the round; live, it pays one x402 round and sends `resolve`. The program checks the threshold signature and picks the side; anyone may resolve.
+6. `redeem_market`: claim winning shares after resolution (or burn YES+NO pairs before it).
+
+`trade_market`, `resolve_market` and `redeem_market` refuse a market whose source is not a template's (`unpinned_market`): a cranker could choose the round that settles it. Never work around that refusal.
+
 ## Hosted server flows
 
 The hosted server holds no key. Each operation is two or three calls around one signature by the caller's wallet:
@@ -93,6 +106,8 @@ The hosted server holds no key. Each operation is two or three calls around one 
 | Subscription round | `begin_session`, `complete_session`, `execute_subscription_round` | A text message, once per session |
 | x402 round | `prepare_x402_round`, `execute_x402_round` | A USDC transfer, not broadcast |
 | Solana submit | `prepare_submit_attestation`, `send_signed_transaction` | The submit transaction |
+| Market create, trade, redeem | `prepare_create_market` / `prepare_trade_market` / `prepare_redeem_market`, `send_market_transaction` | The market transaction (create is a v1 transaction: sign `messageBytes` if the wallet cannot read v1) |
+| Market resolve | `prepare_x402_round`, `execute_x402_round` on the market's `source` at `signaturesRequiredToResolve` (`describe_market`), then `prepare_resolve_market`, `send_market_transaction` | The USDC transfer, then the resolve transaction |
 
 Sign exactly what was returned, unchanged. Do not broadcast the x402 transfer yourself. If a prepared transaction or payment expires, call the prepare tool again.
 
@@ -128,4 +143,9 @@ Sign exactly what was returned, unchanged. Do not broadcast the x402 transfer yo
 | `invalid_data_request` | Molpha Data refused a template's parameters (`details.serviceCode`: `PARAM_INVALID`, `NOT_FOUND`, ...) | Check the parameters with `list_data_templates` |
 | `data_unavailable` | Molpha Data is rate limiting or could not reach a chain (`details.retryAfterSeconds`) | Wait, then call again |
 | `session_invalid`, `sign_in_rejected` | Hosted sign-in expired or was refused | Call `begin_session` again |
+| `unpinned_market` | The market's source is not a template's, so nothing pins the outcome to a time | Do not trade, resolve or redeem it here. Tell the user why |
+| `market_not_resolvable` | Before the market's resolvable-from time, already resolved, or the free source preview found no conclusive value | Wait until the time in the message; nothing was paid |
+| `round_not_usable` | A paid round does not satisfy the market's binding; nothing was sent | `details.retry` says whether a later round may pass. Do not loop |
+| `market_cap_exceeded` | A market cap of this server (trade size, liquidity, creates per day) | Use a smaller amount, or the user raises the cap |
+| `market_not_found`, `markets_unavailable`, `nothing_to_redeem`, `invalid_input` | No such market here; the RPC is not on devnet; no shares to redeem; a bad parameter | Read the message |
 | `invalid_challenge`, `payment_expired`, `transaction_expired` | Hosted prepare output is stale or altered | Call the prepare tool again |

@@ -7,7 +7,16 @@ import { signedArtifactSchema, toAttestationArtifact } from "../../src/artifacts
 import { registerTools } from "../../src/tools/index.js";
 import { CANONICAL_VECTORS } from "./source-vectors.js";
 import { GOLDEN_CANONICAL, GOLDEN_SOURCE_ID, priceSource } from "./sources.js";
-import { DATA_READ_TOOL_NAMES, DATA_TOOL_NAMES, callTool, callToolError, collectTools } from "./tool-harness.js";
+import {
+  DATA_READ_TOOL_NAMES,
+  DATA_TOOL_NAMES,
+  MARKET_HOSTED_TOOL_NAMES,
+  MARKET_READ_TOOL_NAMES,
+  MARKET_TOOL_NAMES,
+  callTool,
+  callToolError,
+  collectTools
+} from "./tool-harness.js";
 
 const TOOL_NAMES = [
   "analyze_source",
@@ -25,7 +34,8 @@ const TOOL_NAMES = [
   "quote_source_payment",
   "simulate_source",
   "submit_attestation",
-  ...DATA_TOOL_NAMES
+  ...DATA_TOOL_NAMES,
+  ...MARKET_TOOL_NAMES
 ].sort();
 
 /**
@@ -52,7 +62,9 @@ const HOSTED_TOOL_NAMES = [
   "quote_source_payment",
   "send_signed_transaction",
   "simulate_source",
-  ...DATA_READ_TOOL_NAMES
+  ...DATA_READ_TOOL_NAMES,
+  ...MARKET_READ_TOOL_NAMES,
+  ...MARKET_HOSTED_TOOL_NAMES
 ].sort();
 
 const READ_ONLY = [
@@ -68,7 +80,8 @@ const READ_ONLY = [
   "list_providers",
   "quote_source_payment",
   "simulate_source",
-  ...DATA_READ_TOOL_NAMES
+  ...DATA_READ_TOOL_NAMES,
+  ...MARKET_READ_TOOL_NAMES
 ].sort();
 
 const RETIRED_NAMES = /\b(execute_agent_round|get_agent_status|verify_attestation)\b/;
@@ -178,6 +191,11 @@ describe("hosted tool surface", () => {
     expect(hints.execute_subscription_round).toMatchObject({ readOnlyHint: false, destructiveHint: true, idempotentHint: false });
     expect(hints.send_signed_transaction).toMatchObject({ readOnlyHint: false, destructiveHint: false, idempotentHint: true });
     expect(hints.complete_session).toMatchObject({ readOnlyHint: false, destructiveHint: false });
+    for (const name of MARKET_HOSTED_TOOL_NAMES.filter((n) => n.startsWith("prepare_"))) {
+      expect(hints[name]!.readOnlyHint, name).toBe(true);
+    }
+    // Sends a trade, a create or a resolve: each moves funds or settles a market, once.
+    expect(hints.send_market_transaction).toMatchObject({ readOnlyHint: false, destructiveHint: true, idempotentHint: false });
   });
 
   it("documents every hosted tool in docs/hosted-http.md", () => {

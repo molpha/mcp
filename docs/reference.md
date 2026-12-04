@@ -24,6 +24,9 @@ Each tool also carries MCP annotations, so clients can decide what needs confirm
 | `derive_source_id`, `analyze_source`, `build_verifier_calldata` | `true` | — | — | `false` |
 | `execute_subscription_round`, `execute_x402_round` | `false` | `true` | `false` | `true` |
 | `submit_attestation` | `false` | `false` | `true` | `true` |
+| `list_market_templates` | `true` | — | — | `false` |
+| `list_markets`, `describe_market`, `quote_market_trade` | `true` | — | — | `true` |
+| `create_market`, `trade_market`, `resolve_market`, `redeem_market` | `false` | `true` | `false` | `true` |
 
 The round tools are marked destructive because each call irreversibly spends subscription quota or USDC, and a repeated call pays for another round. There is no idempotency key: a call repeated after a failure is a new round that uses another unit of quota or needs another payment. `submit_attestation` only ever advances the signer's own feed: the program accepts an attestation only if it is newer than the one the feed holds, so resubmitting the same payload changes nothing.
 
@@ -203,6 +206,27 @@ was built (`npm run sync:data-catalog` refreshes the templates already in it, `-
 `npm run check:data-catalog` compares it with the gateway), so a new template becomes a tool with an MCP release.
 `list_data_templates` reads the live catalog, which has more templates than there are tools, and falls back to the
 snapshot when the gateway does not answer. Signed reads run on testnet nodes that read mainnet chains.
+
+## Prediction markets
+
+YES/NO markets on [pm-AMM](https://github.com/molpha/molpha-pm-resolver) (Solana devnet) that settle on a Molpha round. The Molpha resolver program binds a source to each market at creation; `resolve` takes a signed attestation of that source, verifies the threshold signature on chain, applies the market's rule to the signed value and settles the side. Anyone may resolve, and the cranker gains nothing either way.
+
+What the program cannot check is whether the bound source fixes its data point in time. A source that reads a live price would let whoever resolves keep buying rounds until one gives the side they want. So markets here are made only from **templates** whose source names the exact data point: `hl.candle.close@1` reads the close of one Hyperliquid perp candle, chosen by its start time, which is inside the source document and therefore part of its `sourceId`. Nodes sign only after that candle has closed, and only that candle.
+
+- `create_market` takes template parameters only (`coin`, `interval`, `closesAt`, `op`, `threshold`, optional `minSignatures`, `initialYesPct`, `liquidityUsdc`, `name`, `fallbackResolver`). Trading stops when the candle closes; a round may resolve it from a minute later (`observe_after`). New markets use 1h, 4h or 1d candles, close at least 10 minutes and at most 30 days ahead, and need at least 2 node signatures (default 3). The create is one **v1** transaction (bind the source, create the market, optional liquidity) signed by the creator; it lends about 0.1 SOL of rent budget, most of which comes back.
+- `trade_market`, `resolve_market` and `redeem_market` first re-derive the market's stored source from a template, byte for byte, and check that trading closes by the time the data point is fixed. A market that fails is refused with `unpinned_market`. `list_markets` and `describe_market` show this as `pinned` with the `issues`.
+- `resolve_market` previews the source through the gateway for free (`POST /v1/source/preview`: no nodes, nothing signed), then pays for one x402 round at the market's quorum (at least the protocol's x402 minimum), checks the signed round as the program will (source, quorum, `observe_after`, void values) and sends `resolve`. A round that fails those checks is not sent (`round_not_usable`).
+- The **fallback resolver** (default: the creating wallet) may settle either side from a day after `observe_after` if no round has resolved the market. It is a liveness backstop, and a trust assumption: name it in what you tell a user.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `MOLPHA_MARKETS_RESOLVER_PROGRAM` | the devnet resolver `A18xXEJ…` | Resolver program id. With `MOLPHA_MARKETS_COLLATERAL_MINT`, lets the tools run on a cluster other than devnet |
+| `MOLPHA_MARKETS_COLLATERAL_MINT` | devnet mock USDC `3WQ8hCq…` | Collateral of new markets |
+| `MOLPHA_MARKET_MAX_TRADE_USDC` | `25` | Refuse a trade whose collateral side is above this |
+| `MOLPHA_MARKET_MAX_LIQUIDITY_USDC` | `100` | Refuse to seed more liquidity than this on create |
+| `MOLPHA_MARKET_MAX_CREATES_PER_DAY` | `5` | Process-local daily cap on `create_market` |
+
+`resolve_market` pays through `execute_x402_round`'s path, so `MOLPHA_X402_MAX_PRICE_USDC` and `MOLPHA_X402_MAX_SPEND_PER_DAY_USDC` apply to it. Without both program variables set, the market tools refuse to run unless `SOLANA_RPC` is on devnet (`markets_unavailable`). The hosted server splits each write into a prepare tool and `send_market_transaction`; see [hosted-http.md](hosted-http.md#prediction-markets-prepare-sign-send).
 
 ## Configuration
 
