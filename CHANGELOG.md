@@ -1,5 +1,21 @@
 # @molpha/mcp
 
+## 0.3.0
+
+### Minor Changes
+
+- [#45](https://github.com/molpha/mcp/pull/45) [`854d9fd`](https://github.com/molpha/mcp/commit/854d9fd82ab77a2751c51636783e9d0494a6922f) Thanks [@vito-kovalione](https://github.com/vito-kovalione)! - Verifier arguments now default `maxAge` to 3600 seconds instead of 0.
+
+  `execute_subscription_round`, `execute_x402_round`, `execute_data_round` and `build_verifier_calldata` (stdio and hosted) return EVM and Starknet `verify()` arguments. When the caller passed no `maxAge`, those arguments carried `maxAge = 0`, which turns the verifier's freshness check off: forwarded as-is, the calldata accepted a correctly signed attestation of any age. They now carry 3600 (one hour), so an older attestation fails with `STALE`.
+
+  - Pass `maxAge` to set your own window. An explicit `0` still disables the check, and `build_verifier_calldata` says so in its `note`.
+  - When `maxAge` was not given, `build_verifier_calldata`'s `note` names the default it applied.
+  - Callers that relied on the old behavior for old attestations must now pass `maxAge: 0` explicitly.
+
+### Patch Changes
+
+- [#47](https://github.com/molpha/mcp/pull/47) [`9aa2ea5`](https://github.com/molpha/mcp/commit/9aa2ea5b44d45a52f20921c43c26c5d17e48d00e) Thanks [@vito-kovalione](https://github.com/vito-kovalione)! - Hosted mode: `analyze_source` no longer fails output validation. The hosted wrapper added `warnings: string[]` to every tool's output schema, which replaced `analyze_source`'s own `warnings: {code, path, meaning}[]`, so any source with analysis warnings (every policy source) came back as an error. The tool keeps its own `warnings`; for a tool that already has that field, the hosted notes go under `hostedWarnings`.
+
 ## 0.2.0
 
 ### Minor Changes
