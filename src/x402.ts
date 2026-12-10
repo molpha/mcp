@@ -600,12 +600,11 @@ async function submitPaidRound(
   if (outcome.kind === "ok") {
     return completeRound(round, outcome, startedAtMs);
   }
-  if (outcome.kind === "payment_rejected" || outcome.kind === "rejected") {
-    // Perhaps paid against a reused quote or registry version the gateway no longer serves (its fee
-    // payer or the registry changed): both answers come before settlement, so nothing was spent, and
-    // the next round reads everything afresh.
-    forgetX402Reads();
-  }
+  // Whatever went wrong, the next round reads everything afresh: a 400 or 402 may mean a reused quote or
+  // registry version the gateway no longer serves, and a 503 or no answer may mean the endpoint that gave
+  // the reused quote is down, while a fresh quote tries every configured gateway. This only drops reuse;
+  // the failed payment itself is never resent.
+  forgetX402Reads();
   throw paidOutcomeError(reconciliation, outcome);
 }
 
@@ -792,7 +791,7 @@ export async function gatewayAuthority(
  * straight to the paid request. Nothing reused can cost money: the gateway verifies the payment
  * against its own current terms before anything is reserved, a stale registry version is a 400 and
  * a stale quote fails verification here or at the gateway (402). Such a failure before signing
- * runs the round once more on fresh reads (`withFreshReads`); a 402 after paying drops the quotes.
+ * runs the round once more on fresh reads (`withFreshReads`); any failed paid request drops them all.
  */
 const PLAN_READS_TTL_MS = 30_000;
 const QUOTE_TTL_MS = 5 * 60_000;
