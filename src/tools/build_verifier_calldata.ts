@@ -3,7 +3,7 @@ import { z } from "zod";
 import { attestationSchema, normalizeSignedResult } from "../artifacts.js";
 import { loadConfig } from "../config.js";
 import { toolHandler } from "../mcp.js";
-import { buildVerifierArgsForChains, getVerifierMetadata, type ChainTarget } from "../verifiers.js";
+import { DEFAULT_VERIFIER_MAX_AGE_SECONDS, buildVerifierArgsForChains, getVerifierMetadata, type ChainTarget } from "../verifiers.js";
 import { verifierArgs, verifierMetadata } from "./outputs.js";
 import { type ToolServer } from "./types.js";
 
@@ -32,7 +32,9 @@ export function registerBuildVerifierCalldataTool(server: ToolServer, dependenci
           .int()
           .nonnegative()
           .optional()
-          .describe("verify() maxAge in seconds (EVM and Starknet); omit or 0 for no freshness check. Set your own freshness policy.")
+          .describe(
+            `verify() maxAge in seconds (EVM and Starknet). Omitted: ${DEFAULT_VERIFIER_MAX_AGE_SECONDS} (one hour), so an older attestation is refused as stale. 0 disables the freshness check. Set your own freshness policy.`
+          )
       },
       outputSchema,
       annotations: { readOnlyHint: true, openWorldHint: false }
@@ -58,9 +60,11 @@ export function registerBuildVerifierCalldataTool(server: ToolServer, dependenci
         verifierArgs: buildVerifierArgsForChains(result, [chain], config, { maxAge }),
         note:
           "Calldata only. Execute verify() on-chain with these args; the MCP server does not assert validity." +
-          (!maxAge
+          (maxAge === 0
             ? " maxAge is 0, so verify() applies no freshness check; pass maxAge, or enforce freshness in the consuming contract."
-            : ""),
+            : maxAge === undefined
+              ? ` maxAge was not given, so the args carry the default ${DEFAULT_VERIFIER_MAX_AGE_SECONDS} s; verify() refuses an older attestation as stale. Pass maxAge to set your own window.`
+              : ""),
         verifiers: getVerifierMetadata(config, includeAbi)
       };
     })

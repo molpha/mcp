@@ -48,14 +48,14 @@ The read tools work without a signer: `get_capabilities`, `derive_source_id`, `l
 
 <!-- molpha:generated:explore-local -->
 ```sh
-claude mcp add molpha -- npx -y @molpha/mcp@0.2.0 --read-only
+claude mcp add molpha -- npx -y @molpha/mcp@0.3.0 --read-only
 ```
 <!-- /molpha:generated:explore-local -->
 
 One-click install of the same read-only server:
 
 <!-- molpha:generated:explore-links -->
-[Add to Cursor](cursor://anysphere.cursor-deeplink/mcp/install?name=molpha&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsIkBtb2xwaGEvbWNwQDAuMi4wIiwiLS1yZWFkLW9ubHkiXX0%3D) · [Install in VS Code](vscode:mcp/install?%7B%22name%22%3A%22molpha%22%2C%22type%22%3A%22stdio%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22%40molpha%2Fmcp%400.2.0%22%2C%22--read-only%22%5D%7D)
+[Add to Cursor](cursor://anysphere.cursor-deeplink/mcp/install?name=molpha&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsIkBtb2xwaGEvbWNwQDAuMy4wIiwiLS1yZWFkLW9ubHkiXX0%3D) · [Install in VS Code](vscode:mcp/install?%7B%22name%22%3A%22molpha%22%2C%22type%22%3A%22stdio%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22%40molpha%2Fmcp%400.3.0%22%2C%22--read-only%22%5D%7D)
 <!-- /molpha:generated:explore-links -->
 
 **Hosted.** Nothing to install, and no keys involved.
@@ -88,7 +88,7 @@ Put your settings in a `.env` file, plus `MOLPHA_DRY_RUN=true`, then run the doc
 
 <!-- molpha:generated:doctor -->
 ```sh
-npx -y @molpha/mcp@0.2.0 doctor
+npx -y @molpha/mcp@0.3.0 doctor
 ```
 <!-- /molpha:generated:doctor -->
 
@@ -102,7 +102,7 @@ Every example sets `MOLPHA_DRY_RUN=true`: writes and payments are previewed, not
 
 <!-- molpha:generated:connect-claude-code -->
 ```sh
-claude mcp add molpha -e SIGNER_BACKEND=keychain -e KEYCHAIN_BACKEND=privy -e PRIVY_APP_ID='<privy-app-id>' -e PRIVY_APP_SECRET='<privy-app-secret>' -e PRIVY_WALLET_ID='<privy-wallet-id>' -e PRIVY_WALLET_ADDRESS='<base58-solana-address>' -e MOLPHA_DRY_RUN=true -- npx -y @molpha/mcp@0.2.0
+claude mcp add molpha -e SIGNER_BACKEND=keychain -e KEYCHAIN_BACKEND=privy -e PRIVY_APP_ID='<privy-app-id>' -e PRIVY_APP_SECRET='<privy-app-secret>' -e PRIVY_WALLET_ID='<privy-wallet-id>' -e PRIVY_WALLET_ADDRESS='<base58-solana-address>' -e MOLPHA_DRY_RUN=true -- npx -y @molpha/mcp@0.3.0
 ```
 <!-- /molpha:generated:connect-claude-code -->
 
@@ -116,7 +116,7 @@ claude mcp add molpha -e SIGNER_BACKEND=keychain -e KEYCHAIN_BACKEND=privy -e PR
       "command": "npx",
       "args": [
         "-y",
-        "@molpha/mcp@0.2.0"
+        "@molpha/mcp@0.3.0"
       ],
       "env": {
         "SIGNER_BACKEND": "keychain",
@@ -144,7 +144,7 @@ claude mcp add molpha -e SIGNER_BACKEND=keychain -e KEYCHAIN_BACKEND=privy -e PR
       "command": "npx",
       "args": [
         "-y",
-        "@molpha/mcp@0.2.0"
+        "@molpha/mcp@0.3.0"
       ],
       "env": {
         "SIGNER_BACKEND": "keychain",
@@ -167,7 +167,7 @@ claude mcp add molpha -e SIGNER_BACKEND=keychain -e KEYCHAIN_BACKEND=privy -e PR
 ```toml
 [mcp_servers.molpha]
 command = "npx"
-args = ["-y", "@molpha/mcp@0.2.0"]
+args = ["-y", "@molpha/mcp@0.3.0"]
 
 [mcp_servers.molpha.env]
 SIGNER_BACKEND = "memory"
@@ -190,7 +190,7 @@ To bootstrap a subscription, preview it first, then run it again without `--dry-
 
 <!-- molpha:generated:provision -->
 ```sh
-npx -y @molpha/mcp@0.2.0 provision subscribe --plan Basic --max-price-usdc 20000000 --dry-run
+npx -y @molpha/mcp@0.3.0 provision subscribe --plan Basic --max-price-usdc 20000000 --dry-run
 ```
 <!-- /molpha:generated:provision -->
 
@@ -368,7 +368,7 @@ Try: *"Check with describe_access whether `<my wallet>` can request subscription
 
 <!-- molpha:generated:hosted-local -->
 ```sh
-npx -y @molpha/mcp@0.2.0 --http --port 8402
+npx -y @molpha/mcp@0.3.0 --http --port 8402
 ```
 <!-- /molpha:generated:hosted-local -->
 
@@ -387,8 +387,8 @@ Set up the Molpha MCP server and skill in this agent, on Solana Devnet, in dry-r
 1. Run `node --version`. If it is below 24, stop and tell me.
 2. Install the Molpha skill. If you are Claude Code, run `/plugin marketplace add molpha/mcp` and `/plugin install molpha@molpha`, then skip step 4. Otherwise copy the `plugins/molpha/skills/molpha` folder from https://github.com/molpha/mcp into this agent's skills directory.
 3. Ask me which signer I use: Privy, Turnkey, or a local keypair file. Ask for non-secret values (IDs, wallet address, keypair file path). For secrets (PRIVY_APP_SECRET, TURNKEY_API_PRIVATE_KEY), write a placeholder and tell me which file and line to edit. Do not ask me to paste secrets into this chat. Never create, print, copy or move a private key.
-4. Add an MCP server named "molpha" to this agent's config that runs `npx -y @molpha/mcp@0.2.0`, with my signer settings and MOLPHA_DRY_RUN=true in its env.
-5. Once I confirm the placeholders are filled in, run `npx -y @molpha/mcp@0.2.0 doctor` with the same settings and show me the output.
+4. Add an MCP server named "molpha" to this agent's config that runs `npx -y @molpha/mcp@0.3.0`, with my signer settings and MOLPHA_DRY_RUN=true in its env.
+5. Once I confirm the placeholders are filled in, run `npx -y @molpha/mcp@0.3.0 doctor` with the same settings and show me the output.
 6. Reload the MCP server, call get_capabilities, and summarize the run level, network, chains and verifier addresses.
 
 Make no writes and spend nothing.
@@ -399,6 +399,7 @@ Make no writes and spend nothing.
 
 - Treat the **signed attestation** as the trust anchor, not the bare value.
 - `build_verifier_calldata` doesn't verify anything. Your agent or contract calls `verify()` on EVM or Starknet.
+- Verifier args carry `maxAge` (seconds), the freshness window `verify()` applies. When you don't pass one, it is 3600, so an older attestation is refused as stale. Pass your own window; `0` turns the check off and a correctly signed attestation of any age then verifies.
 - Solana feeds are keyed by `(sourceId, signaturesRequired, submitter)`. Each submitting wallet maintains its own feed.
 - Keep secrets out of chat and out of version control. Prefer Privy or Turnkey for anything that runs unattended.
 - The testnet verifier addresses may change between releases, and the EVM address the SDK reports can be a fallback for an older interface. The skill says how to check; do not treat a `get_capabilities` address as audited.

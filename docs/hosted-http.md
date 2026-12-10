@@ -86,6 +86,8 @@ To rotate: set `MOLPHA_HTTP_CHALLENGE_SECRET_PREVIOUS` to the old value and `MOL
 | Daily budgets | Disabled; set limits in the wallet's own policy | Daily caps |
 | IP rate limit | Burst 60, refill 1/second, per instance | — |
 
+The hosted server's notes (source API auth headers, `{{secret.*}}` placeholders it cannot fill) come back as a `warnings` array of strings. `analyze_source` has its own `warnings` (`{code, path, meaning}`), so there the notes are in `hostedWarnings`.
+
 ## Client configuration
 
 No headers, tokens or secrets are configured in the client: the URL is all there is.
