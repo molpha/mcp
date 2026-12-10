@@ -4,7 +4,7 @@
       "command": "npx",
       "args": [
         "-y",
-        "@molpha/mcp@0.3.0"
+        "@molpha/mcp@0.3.1"
       ],
       "env": {
         "SIGNER_BACKEND": "keychain",

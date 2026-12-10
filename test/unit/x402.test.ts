@@ -693,7 +693,9 @@ describe("executeX402Round", () => {
 
   it.each([
     ["a payment (402)", () => jsonResponse(402, { x402Version: 2, error: "invalid payment: facilitator rejected payment", accepts: [] }), X402PaymentRequiredError],
-    ["the request (400, e.g. a registry version it no longer serves)", () => jsonResponse(400, { error: "registry version or quorum does not match current snapshot" }), Error]
+    ["the request (400, e.g. a registry version it no longer serves)", () => jsonResponse(400, { error: "registry version or quorum does not match current snapshot" }), Error],
+    // The endpoint that gave the reused quote may be down: a fresh quote tries every configured gateway.
+    ["the request with 503 (a round that may have settled)", () => jsonResponse(503, { error: "service unavailable" }), X402PaymentOutcomeUnknownError]
   ] as const)("asks for a new quote after the gateway refused %s made on a reused quote", async (_label, answer, errorType) => {
     let refuse = false;
     const env = await setup({ gateway: { onPaid: () => (refuse ? answer() : undefined) } });
