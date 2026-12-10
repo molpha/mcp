@@ -1,6 +1,6 @@
 [mcp_servers.molpha]
 command = "npx"
-args = ["-y", "@molpha/mcp@0.2.0"]
+args = ["-y", "@molpha/mcp@0.3.0"]
 
 [mcp_servers.molpha.env]
 SIGNER_BACKEND = "memory"
