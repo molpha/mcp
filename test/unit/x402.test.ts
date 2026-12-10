@@ -20,6 +20,7 @@ import {
   conflictRetryDelayMs,
   executePreparedX402Round,
   executeX402Round,
+  forgetX402Reads,
   fetchX402Status,
   prepareX402Round,
   previewX402Round,
@@ -136,6 +137,7 @@ interface Env {
   fetch: ReturnType<typeof vi.fn>;
   connection: {
     getLatestBlockhash: ReturnType<typeof vi.fn>;
+    getAccountInfo: ReturnType<typeof vi.fn>;
     getMultipleAccountsInfo: ReturnType<typeof vi.fn>;
     getBlockHeight: ReturnType<typeof vi.fn>;
   };
@@ -341,7 +343,7 @@ async function setup(
     config,
     connection: connection as unknown as X402SignerContext["connection"],
     signer,
-    solana: { getRegistrySelectionConfig: async () => ({ registryVersion: 3, redundancyBuffer: 1, nodeCount: 3 }) },
+    solana: { getRegistrySelectionConfig: vi.fn(async () => ({ registryVersion: 3, redundancyBuffer: 1, nodeCount: 3 })) },
     gateway: { fetchGatewayInfo: vi.fn(async () => ({ gatewayAuthority: authority })) }
   };
 
@@ -369,10 +371,12 @@ const round = { source, signaturesRequired: 2 };
 
 beforeEach(() => {
   resetGuardrailCounters();
+  forgetX402Reads();
 });
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 
 describe("x402RequestMemo", () => {
@@ -585,8 +589,9 @@ describe("executeX402Round", () => {
 
     await expect(executeX402Round(env.ctx, round)).rejects.toThrow(error);
     expect(env.payments).toHaveLength(0);
-    expect(env.connection.getLatestBlockhash).not.toHaveBeenCalled();
     expect(x402SpentToday()).toBe(0n);
+    // Nothing was reused, so a mismatch is the gateway's answer, not a stale read: asked once.
+    expect(env.quotes).toHaveLength(1);
   });
 
   it("refuses a round above the per-round cap before contacting any gateway", async () => {
@@ -635,7 +640,7 @@ describe("executeX402Round", () => {
     expect(x402SpentToday()).toBe(PRICE);
   });
 
-  it("pays for every call: two in a row both succeed, each with its own quote and payment", async () => {
+  it("pays for every call: two in a row both succeed, each with its own payment, the second on the first's quote", async () => {
     const env = await setup();
 
     const first = await executeX402Round(env.ctx, round);
@@ -643,9 +648,63 @@ describe("executeX402Round", () => {
 
     expect(first.payment.memo).toBe(env.memo);
     expect(second.payment.memo).toBe(env.memo);
-    expect(env.quotes).toHaveLength(2);
+    expect(env.quotes).toHaveLength(1);
     expect(env.payments).toHaveLength(2);
+    expect(env.payments[0]!.tx.message.recentBlockhash).not.toBe(env.payments[1]!.tx.message.recentBlockhash);
     expect(x402SpentToday()).toBe(2n * PRICE);
+    // The registry and ProtocolConfig were read once; the payer's accounts and a blockhash every round.
+    expect(env.ctx.solana.getRegistrySelectionConfig).toHaveBeenCalledTimes(1);
+    expect(env.connection.getAccountInfo).toHaveBeenCalledTimes(1);
+    expect(env.connection.getMultipleAccountsInfo).toHaveBeenCalledTimes(2);
+    expect(env.connection.getLatestBlockhash).toHaveBeenCalledTimes(2);
+  });
+
+  it("reads the registry, the price and a quote again once they are older than their reuse time", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const env = await setup();
+
+    await executeX402Round(env.ctx, round);
+    vi.setSystemTime(Date.now() + 31_000);
+    await executeX402Round(env.ctx, round);
+    expect(env.ctx.solana.getRegistrySelectionConfig).toHaveBeenCalledTimes(2);
+    expect(env.quotes).toHaveLength(1);
+    vi.setSystemTime(Date.now() + 5 * 60_000);
+    await executeX402Round(env.ctx, round);
+    expect(env.quotes).toHaveLength(2);
+    expect(env.payments).toHaveLength(3);
+  });
+
+  it("retries a reused quote that the current price contradicts once on fresh reads, before signing", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const env = await setup();
+    await executeX402Round(env.ctx, round);
+
+    // The registry's redundancy buffer grows, so the protocol price grows; the gateway still quotes PRICE.
+    vi.setSystemTime(Date.now() + 31_000);
+    env.ctx.solana.getRegistrySelectionConfig = vi.fn(async () => ({ registryVersion: 3, redundancyBuffer: 2, nodeCount: 3 }));
+
+    await expect(executeX402Round(env.ctx, round)).rejects.toThrow(/amount mismatch/);
+    // The reused quote failed, the retry asked the gateway (one new quote), and that failed too: one retry only.
+    expect(env.quotes).toHaveLength(2);
+    expect(env.ctx.solana.getRegistrySelectionConfig).toHaveBeenCalledTimes(2);
+    expect(env.payments).toHaveLength(1);
+    expect(x402SpentToday()).toBe(PRICE);
+  });
+
+  it.each([
+    ["a payment (402)", () => jsonResponse(402, { x402Version: 2, error: "invalid payment: facilitator rejected payment", accepts: [] }), X402PaymentRequiredError],
+    ["the request (400, e.g. a registry version it no longer serves)", () => jsonResponse(400, { error: "registry version or quorum does not match current snapshot" }), Error]
+  ] as const)("asks for a new quote after the gateway refused %s made on a reused quote", async (_label, answer, errorType) => {
+    let refuse = false;
+    const env = await setup({ gateway: { onPaid: () => (refuse ? answer() : undefined) } });
+    await executeX402Round(env.ctx, round);
+    refuse = true;
+    await expect(executeX402Round(env.ctx, round)).rejects.toBeInstanceOf(errorType);
+    expect(env.quotes).toHaveLength(1);
+    refuse = false;
+    await executeX402Round(env.ctx, round);
+    expect(env.quotes).toHaveLength(2);
+    expect(env.payments).toHaveLength(3);
   });
 
   it("waits one full round tick plus a small jitter before repeating a request answered with 409", () => {
@@ -962,7 +1021,7 @@ describe("prepareX402Round and executePreparedX402Round", () => {
     const env = await setup({ payerBalance: PRICE - 1n });
 
     await expect(prepareX402Round(keyless(env), round, env.payer)).rejects.toThrow(/insufficient USDC/);
-    expect(env.connection.getLatestBlockhash).not.toHaveBeenCalled();
+    expect(env.payments).toHaveLength(0);
   });
 });
 
