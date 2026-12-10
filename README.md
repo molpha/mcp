@@ -80,19 +80,19 @@ Needs Node.js 24 or later. Nothing to clone or build.
 **1. Look around, no wallet.** Read-only: capabilities, providers, `sourceId`s, prices, feed values.
 
 ```sh
-claude mcp add molpha -- npx -y @molpha/mcp@0.2.0 --read-only
+claude mcp add molpha -- npx -y @molpha/mcp@0.3.0 --read-only
 ```
 
 **2. Build with a testnet wallet.** Put your signer settings in a `.env` file (see [Setup](#setup)), then check them. The doctor prints a ready-to-paste config for your client, with secrets left as placeholders:
 
 ```sh
-npx -y @molpha/mcp@0.2.0 doctor
+npx -y @molpha/mcp@0.3.0 doctor
 ```
 
 A config like this keeps every write a preview (`MOLPHA_DRY_RUN=true`):
 
 ```sh
-claude mcp add molpha -e SIGNER_BACKEND=keychain -e KEYCHAIN_BACKEND=privy -e PRIVY_APP_ID='<privy-app-id>' -e PRIVY_APP_SECRET='<privy-app-secret>' -e PRIVY_WALLET_ID='<privy-wallet-id>' -e PRIVY_WALLET_ADDRESS='<base58-solana-address>' -e MOLPHA_DRY_RUN=true -- npx -y @molpha/mcp@0.2.0
+claude mcp add molpha -e SIGNER_BACKEND=keychain -e KEYCHAIN_BACKEND=privy -e PRIVY_APP_ID='<privy-app-id>' -e PRIVY_APP_SECRET='<privy-app-secret>' -e PRIVY_WALLET_ID='<privy-wallet-id>' -e PRIVY_WALLET_ADDRESS='<base58-solana-address>' -e MOLPHA_DRY_RUN=true -- npx -y @molpha/mcp@0.3.0
 ```
 
 **3. Spend** only when you mean to: fund the wallet, then set `MOLPHA_DRY_RUN=false` in the server's config. The full guide, with Cursor, VS Code, Codex and Claude Desktop, is [docs/integration.md](docs/integration.md).
@@ -165,7 +165,7 @@ Privy and Turnkey settings are in [docs/reference.md](docs/reference.md#signers)
 
 <!-- molpha:generated:doctor -->
 ```sh
-npx -y @molpha/mcp@0.2.0 doctor
+npx -y @molpha/mcp@0.3.0 doctor
 ```
 <!-- /molpha:generated:doctor -->
 
@@ -175,7 +175,7 @@ npx -y @molpha/mcp@0.2.0 doctor
 
 <!-- molpha:generated:provision -->
 ```sh
-npx -y @molpha/mcp@0.2.0 provision subscribe --plan Basic --max-price-usdc 20000000 --dry-run
+npx -y @molpha/mcp@0.3.0 provision subscribe --plan Basic --max-price-usdc 20000000 --dry-run
 ```
 <!-- /molpha:generated:provision -->
 
