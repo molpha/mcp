@@ -21,6 +21,7 @@ import { deriveSource, dryRun, listTemplates, type DataRequest, type DataTemplat
 import { errorResult, jsonResult, type JsonToolResult } from "../mcp.js";
 import { registerExecuteSubscriptionRoundTool } from "./execute_subscription_round.js";
 import { registerExecuteX402RoundTool } from "./execute_x402_round.js";
+import { maxAgeMsSchema } from "./round.js";
 import { type ToolServer } from "./types.js";
 
 /** Tool names for the catalog's templates; a template not listed gets `data_<id>`. */
@@ -280,6 +281,9 @@ export function registerDataTools(server: ToolServer, dependencies: ToolDependen
         chains: z.array(z.enum(["evm", "starknet", "solana"])).min(1).optional().describe("Build verifier arguments for these chains (default all three)."),
         autoSubmit: z.boolean().optional().describe("Also submit the attestation to Solana (needs \"solana\" in chains)."),
         maxAge: z.number().int().nonnegative().optional().describe("The verifier freshness window in seconds, as in execute_subscription_round. Not a template parameter: those go in `params`."),
+        maxAgeMs: maxAgeMsSchema.describe(
+          "payment \"x402\" only: accept a value the gateway signed up to this many milliseconds ago instead of a new round, as in execute_x402_round (the server verifies the kept round before paying). Omitted or 0: a new round. Not a template parameter."
+        ),
         dryRun: z.boolean().optional().describe("Preview the round without signing or paying.")
       },
       outputSchema: signedOutput,
@@ -296,13 +300,18 @@ export function registerDataTools(server: ToolServer, dependencies: ToolDependen
           chains?: Array<"evm" | "starknet" | "solana">;
           autoSubmit?: boolean;
           maxAge?: number;
+          maxAgeMs?: number;
           dryRun?: boolean;
         }
       ) => {
+        const payment = args.payment ?? "subscription";
+        if (args.maxAgeMs && payment !== "x402") {
+          throw new Error('maxAgeMs (signed-value reuse) is only supported with payment: "x402" for now. Omit it, or set payment: "x402".');
+        }
         const req = requestOf(args);
         const { config } = await (dependencies.getContext ?? getMolphaContext)();
         const derived = await deriveSource(config, req);
-        const tool = roundTool(args.payment ?? "subscription", dependencies);
+        const tool = roundTool(payment, dependencies);
         const roundArgs = z.object(tool.inputSchema).parse({
           source: derived.source,
           sourceId: derived.sourceId,
@@ -310,6 +319,7 @@ export function registerDataTools(server: ToolServer, dependencies: ToolDependen
           chains: args.chains ?? ["evm", "starknet", "solana"],
           ...(args.autoSubmit !== undefined ? { autoSubmit: args.autoSubmit } : {}),
           ...(args.maxAge !== undefined ? { maxAge: args.maxAge } : {}),
+          ...(args.maxAgeMs ? { maxAgeMs: args.maxAgeMs } : {}),
           ...(args.dryRun !== undefined ? { dryRun: args.dryRun } : {})
         });
         const result = await tool.handler(roundArgs);

@@ -142,6 +142,24 @@ Call `get_x402_status` before spending. It returns the quoted price for a quorum
 
 The hosted server splits this into `prepare_x402_round` and `execute_x402_round`; see [hosted-http.md](hosted-http.md#x402-rounds-prepare-sign-execute).
 
+### Signed-value reuse (`maxAgeMs`)
+
+`execute_x402_round`, the hosted `prepare_x402_round` and `execute_data_round` with `payment: "x402"` take `maxAgeMs`: accept a value the gateway already signed up to that many milliseconds ago instead of running a new round. It is unrelated to `maxAge`, the verifier window in seconds. Omitted or `0`, every call is a new round, as before. The gateway sends it as `max_age_ms`; it serves this only when it has reuse turned on, and never for private, paid-source or provider rounds.
+
+When the gateway keeps a public round for the same source, quorum and registry version that is young enough, its 402 quotes that round instead of a new one: `amount` is the gateway's reuse price, `extra.memo` names the round, and `extensions.reuse` gives its `roundId`, `timestamp` and `ageMs`. The server trusts none of it. Before signing it:
+
+- rebuilds the round ID from its own sourceId, quorum and registry version and the quoted `timestamp` (`MOLPHA_PULL_ROUND_V1`, the timestamp on the 100 ms grid), and requires it to equal `roundId`;
+- rebuilds the memo, `keccak256("MOLPHA_X402_REUSE_V1" || programId || gatewayPda || roundId)`, and requires it to equal `extra.memo`;
+- takes the round's age from `timestamp` against its own clock, not the gateway's `ageMs`, and requires it to be within `maxAgeMs`, allowing 1 s of clock difference either way;
+- holds `payTo`, `asset`, `network` and the fee payer to the same rules as a new round;
+- requires the amount to fit `MOLPHA_X402_MAX_PRICE_USDC` and the rest of today's `MOLPHA_X402_MAX_SPEND_PER_DAY_USDC`. Nothing on chain fixes the reuse price, so those caps are its only bound; the server does not require it to be below a new round's price (a `dryRun` preview shows both).
+
+A kept-round quote to a request without `maxAgeMs` is refused. With `maxAgeMs` set, the server always asks the gateway for a fresh quote instead of reusing one, and a per-round cap below a new round's price no longer stops the request before the gateway is asked: the cap is applied to whatever is quoted.
+
+The paid answer must be the round that was quoted: the same signed timestamp, sourceId, quorum and registry version, and the same `roundId`, also rebuilt from the signed payload. Otherwise the tool fails and reports the settled payment. The result has `fresh: false`, `ageMs` (the signed timestamp's age by this server's clock when the answer arrived; not signed) and `reuse` (the round ID, timestamp and checked age). When nothing kept is young enough, the quote is a new round's and the result is `fresh: true` as usual.
+
+The hosted `execute_x402_round` checks the age again before it sends the payment, and answers `payment_expired` when the round has aged past `maxAgeMs` since it was prepared.
+
 ## Integrated providers
 
 A gateway can integrate data providers; [TickerLayer](https://tickerlayer.com) market data is the first. A provider is a descriptor on the gateway (not on-chain state): it lists the access flows the gateway can serve and **ready-made feeds**, each with a complete, canonical `source` document and its `sourceId`. Three tools expose it:

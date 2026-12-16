@@ -29,6 +29,7 @@ import {
 import type { AccountInfo, Connection, VersionedTransaction } from "@solana/web3.js";
 import { exactBytes } from "./bytes.js";
 import { getMolphaProgramId } from "./clients.js";
+import { ROUND_TICK_MS } from "./protocol.js";
 import { requireSdkExport } from "./sdk.js";
 import { toLegacyPublicKey, toLegacyV0Transaction } from "./solana-compat.js";
 import type { MolphaSigner } from "./signer/types.js";
@@ -75,6 +76,35 @@ export interface ExpectedPayment {
   payer: Address;
 }
 
+/**
+ * What a quote for a kept round (signed-value reuse) must be, when the request accepted an older value.
+ * Everything but the gateway's own reuse price is derived here; the price is bounded by the spend caps.
+ */
+export interface ExpectedReuse {
+  /** The caller's max age, in milliseconds; above 0. */
+  maxAgeMs: number;
+  programId: Address;
+  gatewayPda: Address;
+  /** 32-byte sourceId. */
+  sourceId: Uint8Array;
+  signaturesRequired: number;
+  registryVersion: number;
+  /** This host's clock, unix ms. Defaults to `Date.now()`. */
+  nowMs?: number;
+}
+
+/** A verified quote for a kept round: the round it names, rebuilt here, and its age by this host's clock. */
+export interface VerifiedReuse {
+  /** Bare lowercase hex, rebuilt from this request and the quoted timestamp. */
+  roundId: string;
+  /** The round's signed timestamp, unix ms. */
+  timestamp: number;
+  /** `now - timestamp` by this host's clock when the quote was checked, never below 0. */
+  ageMs: number;
+  /** The caller's max age the quote was checked against. */
+  maxAgeMs: number;
+}
+
 export interface VerifiedPayment {
   /** The requirements to echo as the payload's `accepted`, exactly as offered. */
   accepted: X402PaymentRequirements;
@@ -83,6 +113,8 @@ export interface VerifiedPayment {
   asset: Address;
   feePayer: Address;
   memo: string;
+  /** Set when the quote is for a kept round rather than a new one. */
+  reuse?: VerifiedReuse;
 }
 
 /** The ProtocolConfig fields the x402 price and payment depend on. */
@@ -152,6 +184,77 @@ export function x402RequestMemo(params: RequestMemoParams): string {
   ).toString("hex");
 }
 
+export interface PullRoundIdParams {
+  /** 32-byte sourceId. */
+  sourceId: Uint8Array;
+  signaturesRequired: number;
+  registryVersion: number;
+  /** Unix ms, as signed. */
+  timestamp: number;
+}
+
+const PULL_ROUND_DOMAIN = keccak_256(Buffer.from("MOLPHA_PULL_ROUND_V1", "utf8"));
+
+/**
+ * A round's ID (`MOLPHA_PULL_ROUND_V1`), as the gateway and nodes derive it:
+ *
+ *   keccak256(keccak256("MOLPHA_PULL_ROUND_V1") || sourceId || u32be signaturesRequired
+ *             || u32be registryVersion || u64be timestamp)
+ *
+ * Bare lowercase hex.
+ */
+export function pullRoundId(params: PullRoundIdParams): string {
+  if (params.sourceId.length !== 32) {
+    throw new Error(`sourceId must be 32 bytes, got ${params.sourceId.length}`);
+  }
+  if (!Number.isSafeInteger(params.timestamp) || params.timestamp < 0) {
+    throw new Error(`round timestamp must be a non-negative integer of unix ms, got ${params.timestamp}`);
+  }
+  const tail = Buffer.alloc(16);
+  tail.writeUInt32BE(params.signaturesRequired, 0);
+  tail.writeUInt32BE(params.registryVersion, 4);
+  tail.writeBigUInt64BE(BigInt(params.timestamp), 8);
+  return Buffer.from(keccak_256(Buffer.concat([PULL_ROUND_DOMAIN, params.sourceId, tail]))).toString("hex");
+}
+
+export interface ReuseMemoParams {
+  programId: Address;
+  gatewayPda: Address;
+  /** Bare hex round ID, 32 bytes. */
+  roundId: string;
+}
+
+/**
+ * The `extra.memo` of a quote for one kept round (signed-value reuse), which binds the payment to one
+ * deployment, gateway and round:
+ *
+ *   keccak256("MOLPHA_X402_REUSE_V1" || programId || gatewayPda || roundId)
+ *
+ * Unlike {@link x402RequestMemo} it names the round, so a payment for it buys that round and no other.
+ */
+export function x402ReuseMemo(params: ReuseMemoParams): string {
+  if (!/^[0-9a-f]{64}$/.test(params.roundId)) {
+    throw new Error("roundId must be 32 bytes of bare lowercase hex");
+  }
+  const encoder = getAddressEncoder();
+  return Buffer.from(
+    keccak_256(
+      Buffer.concat([
+        Buffer.from("MOLPHA_X402_REUSE_V1", "utf8"),
+        Buffer.from(encoder.encode(params.programId)),
+        Buffer.from(encoder.encode(params.gatewayPda)),
+        Buffer.from(params.roundId, "hex")
+      ])
+    )
+  ).toString("hex");
+}
+
+/**
+ * How far this host's clock may sit from the gateway's when a kept round's age is checked, in ms. A
+ * quoted round may be this much older than the caller's max age, or stamped this far in the future.
+ */
+export const REUSE_CLOCK_SKEW_MS = 1_000;
+
 /** `["molpha_gateway", authority]`: the Gateway account an authority registers. */
 export async function deriveGatewayPda(authority: Address, programId: Address): Promise<Address> {
   const [pda] = await getProgramDerivedAddress({
@@ -172,8 +275,18 @@ export async function deriveProtocolConfigPda(programId: Address): Promise<Addre
  * cluster must name exactly the payTo, asset, amount, and memo this server
  * derived, and a facilitator fee payer other than this signer, before anything
  * is signed.
+ *
+ * A quote for a kept round (`extensions.reuse`, signed-value reuse) is accepted only when `reuse` says
+ * the request asked for one (a max age above 0). Its round ID is rebuilt here from this request and the
+ * quoted timestamp, its memo from that round ID, and its age is taken from this host's clock; payTo,
+ * asset, network and fee payer are held to the same rules as a new round's. Its amount is the gateway's
+ * reuse price, which nothing on chain fixes: the caller bounds it with the spend caps.
  */
-export function verifyPaymentRequirements(required: unknown, expected: ExpectedPayment): VerifiedPayment {
+export function verifyPaymentRequirements(
+  required: unknown,
+  expected: ExpectedPayment,
+  reuse?: ExpectedReuse
+): VerifiedPayment {
   const body = asRecord(required);
   if (body?.x402Version !== 2) {
     throw new Error(`x402 402 response has an unsupported x402Version (${JSON.stringify(body?.x402Version)}), expected 2`);
@@ -206,15 +319,35 @@ export function verifyPaymentRequirements(required: unknown, expected: ExpectedP
   if (accepted.asset !== expected.asset) {
     throw mismatch("asset", accepted.asset, `the protocol USDC mint ${expected.asset}`);
   }
-  if (!/^\d+$/.test(accepted.amount) || BigInt(accepted.amount) !== expected.amount) {
-    throw mismatch("amount", accepted.amount, `the protocol round price ${expected.amount}`);
-  }
 
   const feePayer = parseAddress(accepted.extra.feePayer, "extra.feePayer");
   if (feePayer === expected.payer) {
     throw new Error(
       "x402 402 response names the payer as extra.feePayer; the facilitator must sponsor the fee. Refusing to sign."
     );
+  }
+
+  const quoted = readReuseExtension(body);
+  if (quoted !== undefined) {
+    if (!reuse || !(reuse.maxAgeMs > 0)) {
+      throw new Error(
+        "x402 402 response quotes a kept round (extensions.reuse), but this request asked for a new round (no maxAgeMs). Refusing to sign."
+      );
+    }
+    const verifiedReuse = verifyReuseQuote(quoted, accepted, reuse);
+    return {
+      accepted,
+      amount: BigInt(accepted.amount),
+      payTo: expected.payTo,
+      asset: expected.asset,
+      feePayer,
+      memo: accepted.extra.memo!,
+      reuse: verifiedReuse
+    };
+  }
+
+  if (!/^\d+$/.test(accepted.amount) || BigInt(accepted.amount) !== expected.amount) {
+    throw mismatch("amount", accepted.amount, `the protocol round price ${expected.amount}`);
   }
   if (accepted.extra.memo !== expected.memo) {
     throw mismatch("extra.memo", String(accepted.extra.memo), `this request's commitment ${expected.memo}`);
@@ -228,6 +361,75 @@ export function verifyPaymentRequirements(required: unknown, expected: ExpectedP
     feePayer,
     memo: expected.memo
   };
+}
+
+/** The 402's `extensions.reuse`, unparsed; `undefined` when the quote is for a new round. */
+function readReuseExtension(body: Record<string, unknown>): unknown {
+  const extensions = body.extensions;
+  if (extensions === undefined || extensions === null) return undefined;
+  const record = asRecord(extensions);
+  if (!record) {
+    throw new Error("x402 402 response has a malformed extensions");
+  }
+  return record.reuse === null ? undefined : record.reuse;
+}
+
+function verifyReuseQuote(quoted: unknown, accepted: X402PaymentRequirements, reuse: ExpectedReuse): VerifiedReuse {
+  const ext = asRecord(quoted);
+  if (!ext) {
+    throw new Error("x402 402 response has a malformed extensions.reuse");
+  }
+  const quotedRoundId = ext.roundId;
+  if (typeof quotedRoundId !== "string" || !/^[0-9a-fA-F]{64}$/.test(quotedRoundId)) {
+    throw new Error("x402 402 response has a malformed extensions.reuse.roundId (expected 32 bytes of bare hex)");
+  }
+  const timestamp = ext.timestamp;
+  if (typeof timestamp !== "number" || !Number.isSafeInteger(timestamp) || timestamp <= 0) {
+    throw new Error("x402 402 response has a malformed extensions.reuse.timestamp (expected unix ms)");
+  }
+  if (timestamp % ROUND_TICK_MS !== 0) {
+    throw new Error(
+      `x402 402 response extensions.reuse.timestamp ${timestamp} is not on the ${ROUND_TICK_MS} ms round grid, so no node signed it. Refusing to sign.`
+    );
+  }
+
+  // The round this request would have: the quoted round ID must be exactly it.
+  const roundId = pullRoundId({
+    sourceId: reuse.sourceId,
+    signaturesRequired: reuse.signaturesRequired,
+    registryVersion: reuse.registryVersion,
+    timestamp
+  });
+  if (quotedRoundId.toLowerCase() !== roundId) {
+    throw mismatch(
+      "extensions.reuse.roundId",
+      quotedRoundId,
+      `${roundId}, the round of this source, quorum and registry version at timestamp ${timestamp}`
+    );
+  }
+  const memo = x402ReuseMemo({ programId: reuse.programId, gatewayPda: reuse.gatewayPda, roundId });
+  if (accepted.extra.memo !== memo) {
+    throw mismatch("extra.memo", String(accepted.extra.memo), `the commitment to kept round ${roundId}, ${memo}`);
+  }
+
+  const nowMs = reuse.nowMs ?? Date.now();
+  if (timestamp > nowMs + REUSE_CLOCK_SKEW_MS) {
+    throw new Error(
+      `x402 402 response quotes kept round ${roundId} stamped ${timestamp - nowMs} ms in the future by this host's clock. Refusing to sign.`
+    );
+  }
+  const ageMs = Math.max(0, nowMs - timestamp);
+  if (ageMs > reuse.maxAgeMs + REUSE_CLOCK_SKEW_MS) {
+    throw new Error(
+      `x402 402 response quotes kept round ${roundId}, signed ${ageMs} ms ago by this host's clock, older than maxAgeMs ${reuse.maxAgeMs} (+${REUSE_CLOCK_SKEW_MS} ms clock allowance). Refusing to sign.`
+    );
+  }
+
+  if (!/^\d+$/.test(accepted.amount) || BigInt(accepted.amount) === 0n || BigInt(accepted.amount) > U64_MAX) {
+    throw new Error(`x402 402 response has a malformed amount for a kept round: ${JSON.stringify(accepted.amount)}`);
+  }
+
+  return { roundId, timestamp, ageMs, maxAgeMs: reuse.maxAgeMs };
 }
 
 let accountsCoder: BorshAccountsCoder | undefined;

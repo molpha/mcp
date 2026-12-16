@@ -116,7 +116,7 @@ With no signer configured the server starts **read-only** and offers only the re
 | `get_provider` | Read | One provider's flows, disclosure and ready-made feeds, each with a complete `source` and `sourceId`. |
 | `quote_source_payment` | Read | Price a paywalled source with one unpaid request, including the worst-case total. |
 | `execute_subscription_round` | Spends quota | Run a round paid from a USDC subscription; return the signed attestation plus verifier arguments. `autoSubmit: true` settles Solana in the same call. |
-| `execute_x402_round` | Spends USDC | Run a round paid per request over [x402](docs/reference.md#x402-pay-per-request); same output. |
+| `execute_x402_round` | Spends USDC | Run a round paid per request over [x402](docs/reference.md#x402-pay-per-request); same output. `maxAgeMs` accepts a value the gateway already signed, [verified before paying](docs/reference.md#signed-value-reuse-maxagems). |
 | `build_verifier_calldata` | Read, local | Build EVM/Starknet verifier address and `verify()` call arguments. Calldata only: it verifies nothing. |
 | `submit_attestation` | Write | Submit a signed attestation to Solana. Accepts a round tool's output unmodified. |
 | `list_data_templates` | Read | [Molpha Data](docs/reference.md#molpha-data) on-chain templates: token supply and balances, pool prices, LST rates, lending rates, health factors and more, with their parameters and tools. |
