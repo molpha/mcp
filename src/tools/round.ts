@@ -63,6 +63,20 @@ export const roundInputSchema = {
   dryRun: z.boolean().optional()
 };
 
+/**
+ * The x402 round tools' signed-value reuse input. Not on the subscription path yet: that goes through
+ * `@molpha/sdk`, which does not send it.
+ */
+export const maxAgeMsSchema = z
+  .number()
+  .int()
+  .nonnegative()
+  .max(86_400_000)
+  .optional()
+  .describe(
+    "Accept a value the gateway already signed up to this many milliseconds ago (signed-value reuse), instead of running a new round. The gateway may then quote one of the public rounds it kept for this source, quorum and registry version, at its reuse price, and the payment buys that round's own attestation (`fresh: false`, `ageMs` set). Before signing, this server rebuilds the round ID from this request and the quoted timestamp, rebuilds the memo that names that round, checks the round's age against its own clock (1 s clock allowance) and holds payTo, asset, network and fee payer to a new round's rules; the price must fit MOLPHA_X402_MAX_PRICE_USDC and the daily cap. When nothing kept is young enough the round runs fresh at the protocol price. Omitted or 0: always a new round. Unrelated to `maxAge`, the verifier window in seconds."
+  );
+
 export interface RoundArgs {
   source: z.infer<typeof sourceSchema>;
   signaturesRequired: number;
@@ -71,6 +85,8 @@ export interface RoundArgs {
   chains: ChainTarget[];
   autoSubmit?: boolean;
   dryRun?: boolean;
+  /** x402 rounds only: see {@link maxAgeMsSchema}. */
+  maxAgeMs?: number;
 }
 
 /**
