@@ -46,11 +46,13 @@ import {
   paymentMessageSha256,
   readPaymentAccounts,
   readX402Pricing,
+  REUSE_CLOCK_SKEW_MS,
   signPaymentTransaction,
   verifyPaymentRequirements,
   x402RequestMemo,
   type PaymentAccounts,
   type VerifiedPayment,
+  type VerifiedReuse,
   type X402PaymentRequirements,
   type X402Pricing
 } from "./x402-payment.js";
@@ -74,8 +76,14 @@ export interface X402RoundOptions {
   signaturesRequired: number;
   /** When set, must match the sourceId derived from source. */
   sourceId?: string | undefined;
-  /** Accepted for symmetry with the subscription path; x402 rounds always run fresh. */
+  /** The verifier freshness window, in seconds; the round tools put it in verifier args, not in the request. */
   maxAge?: number | undefined;
+  /**
+   * Accept a value the gateway signed up to this many milliseconds earlier (signed-value reuse). The
+   * gateway may then quote one of its kept rounds for this source, quorum and registry version at its
+   * reuse price, and the paid answer is that round. 0 or absent asks for a new round.
+   */
+  maxAgeMs?: number | undefined;
 }
 
 export interface X402RoundContext {
@@ -123,6 +131,8 @@ export interface X402PaidRound {
   messageSha256: string;
   /** The payment's blockhash expires after this block height. */
   lastValidBlockHeight: number;
+  /** Set when the payment buys a kept round (signed-value reuse): the round, verified here before signing. */
+  reuse?: VerifiedReuse;
 }
 
 export interface PreparedX402Round {
@@ -151,6 +161,8 @@ export interface X402RoundResult {
   /** The gateway's signed aggregate, in the shape buildRoundResult consumes. */
   result: Record<string, unknown>;
   payment: X402PaymentReceipt;
+  /** Set when the payment bought a kept round (signed-value reuse): the round the quote named. */
+  reuse?: VerifiedReuse;
 }
 
 /** The gateway refused the payment before anything settled. */
@@ -243,8 +255,11 @@ export async function fetchX402Status(
 /** Unsigned quote: no payer accounts, signature, payment, or attestation. */
 export async function quoteX402Round(ctx: X402RoundContext, opts: X402RoundOptions): Promise<Record<string, unknown>> {
   ctx.lifecycle?.signal.throwIfAborted();
-  const plan = await planRound(ctx, opts);
-  const { endpoint, required } = await requestQuote(ctx.config.gatewayEndpoints, executeBody(plan), ctx.lifecycle?.signal);
+  // A live quote, never a reused one: this is what the tool reports.
+  const { plan, endpoint, required } = await withFreshReads(ctx, async (reads) => {
+    const plan = await planRound(ctx, opts, reads);
+    return { plan, ...(await requestQuote(ctx.config.gatewayEndpoints, executeBody(plan), ctx.lifecycle?.signal)) };
+  });
   const envelope = asRecord(required);
   if (!envelope || !Array.isArray(envelope.accepts) || envelope.accepts.length === 0 || envelope.x402Version !== 2) {
     throw new Error("Invalid payment-required envelope");
@@ -275,9 +290,13 @@ export async function quoteX402Round(ctx: X402RoundContext, opts: X402RoundOptio
     }
     return out;
   });
+  const reuse = quotedKeptRound(envelope);
   return { payment: "x402", dryRun: true, quoteOnly: true, action: "execute_x402_round",
     sourceId: `0x${plan.sourceId}`, endpoint, paymentRequired: { x402Version: 2, accepts },
-    note: "Unsigned gateway quote; no payer-specific verification, signature, payment, or attestation." };
+    ...(reuse ? { reuse } : {}),
+    note: reuse
+      ? "Unsigned gateway quote for a kept round (signed-value reuse), as the gateway describes it: not verified here. A live call with a signer rebuilds the round ID and memo and checks the age before paying."
+      : "Unsigned gateway quote; no payer-specific verification, signature, payment, or attestation." };
 }
 
 /** Quotes and verifies a round's payment without signing or spending anything. */
@@ -286,8 +305,10 @@ export async function previewX402Round(
   opts: X402RoundOptions
 ): Promise<Record<string, unknown>> {
   ctx.lifecycle?.signal.throwIfAborted();
-  const plan = await planRound(ctx, opts);
-  const { endpoint, verified, accounts } = await preparePayment(ctx, plan, ctx.signer.publicKey);
+  const { plan, endpoint, verified, accounts } = await withFreshReads(ctx, async (reads) => {
+    const plan = await planRound(ctx, opts, reads);
+    return { plan, ...(await preparePayment(ctx, plan, ctx.signer.publicKey, reads)) };
+  });
   const shortfall = verified.amount > accounts.payerBalance ? verified.amount - accounts.payerBalance : 0n;
 
   return {
@@ -299,6 +320,7 @@ export async function previewX402Round(
     network: plan.network,
     asset: verified.asset,
     priceAtomicUsdc: verified.amount.toString(),
+    ...(verified.reuse ? { reuse: reuseSummary(verified.reuse, plan.priceAtomic) } : {}),
     feePayer: verified.feePayer,
     memo: verified.memo,
     payer: ctx.signer.publicKey,
@@ -309,18 +331,21 @@ export async function previewX402Round(
     note:
       shortfall > 0n
         ? "The signer's USDC balance does not cover this round; a live call would refuse before signing."
-        : "A live call would sign a USDC transfer of priceAtomicUsdc to the protocol treasury (network fee paid by feePayer) and then request the round."
+        : verified.reuse
+          ? "A live call would sign a USDC transfer of priceAtomicUsdc to the protocol treasury (network fee paid by feePayer) for the kept round in `reuse`, signed earlier; it runs no new round."
+          : "A live call would sign a USDC transfer of priceAtomicUsdc to the protocol treasury (network fee paid by feePayer) and then request the round."
   };
 }
 
 /** Pays for and runs one round, returning the signed aggregate and its payment receipt. */
 export async function executeX402Round(ctx: X402SignerContext, opts: X402RoundOptions): Promise<X402RoundResult> {
   ctx.lifecycle?.signal.throwIfAborted();
-  const plan = await planRound(ctx, opts);
   const dailyCapsEnabled = ctx.config.x402.dailyCapsEnabled !== false;
 
   const { round, signed } = await withX402DailySpendSerialization(dailyCapsEnabled, async () => {
-    const prepared = await buildPayableRound(ctx, plan, ctx.signer.publicKey);
+    const prepared = await withFreshReads(ctx, async (reads) =>
+      buildPayableRound(ctx, await planRound(ctx, opts, reads), ctx.signer.publicKey, reads)
+    );
     ctx.lifecycle?.signal.throwIfAborted();
     const signedPayment = await signPaymentTransaction(ctx.signer, prepared.transaction, prepared.round.feePayer);
     ctx.lifecycle?.signal.throwIfAborted();
@@ -342,7 +367,7 @@ export async function prepareX402Round(
   payer: Address
 ): Promise<PreparedX402Round> {
   ctx.lifecycle?.signal.throwIfAborted();
-  return buildPayableRound(ctx, await planRound(ctx, opts), payer);
+  return withFreshReads(ctx, async (reads) => buildPayableRound(ctx, await planRound(ctx, opts, reads), payer, reads));
 }
 
 /**
@@ -360,6 +385,18 @@ export async function executePreparedX402Round(
     throw new Error(`x402 round was prepared for ${round.endpoint}, which is not a configured gateway endpoint`);
   }
   await assertSignedPayment({ messageSha256: round.messageSha256, feePayer: round.feePayer, payer: round.payer }, signed);
+  if (round.reuse) {
+    // The caller's max age holds when the payment is sent, not only when it was prepared.
+    const ageMs = Date.now() - round.reuse.timestamp;
+    if (ageMs > round.reuse.maxAgeMs + REUSE_CLOCK_SKEW_MS) {
+      throw Object.assign(
+        new Error(
+          `the kept round this payment buys (${round.reuse.roundId}) is now ${ageMs} ms old, past maxAgeMs ${round.reuse.maxAgeMs}; nothing was sent. Prepare the round again.`
+        ),
+        { code: "payment_expired" }
+      );
+    }
+  }
 
   const amount = BigInt(round.amountAtomicUsdc);
   const { maxPriceUsdcAtomic, maxSpendPerDayUsdcAtomic } = ctx.config.x402;
@@ -390,37 +427,54 @@ interface RoundPlan {
   network: string;
   programId: Address;
   pricing: X402Pricing;
+  /** The protocol price of a new round. */
   priceAtomic: bigint;
+  /** The caller's max age for a kept round, in ms; 0 asks for a new round. */
+  maxAgeMs: number;
 }
 
-async function planRound(ctx: X402RoundContext, opts: X402RoundOptions): Promise<RoundPlan> {
+async function planRound(ctx: X402RoundContext, opts: X402RoundOptions, reads: Reads): Promise<RoundPlan> {
   const parsed = parseSource(opts.source);
   assertToleranceQuorum(parsed, opts.signaturesRequired);
   const sourceId = normalizeSourceId(guardSourceId(opts.sourceId, parsed));
 
   const programId = getMolphaProgramId();
   const [registry, network, pricing] = await Promise.all([
-    requireMethod<[], Promise<{ registryVersion: number; redundancyBuffer: number; nodeCount: number }>>(
-      ctx.solana,
-      "getRegistrySelectionConfig"
-    )(),
+    readRegistrySelection(ctx.solana, reads),
     clusterNetwork(ctx.connection),
-    readX402Pricing(ctx.connection, programId)
+    readPricing(ctx.connection, programId, reads)
   ]);
 
   const { signaturesRequired } = opts;
   if (signaturesRequired < pricing.minSigners) {
-    throw new Error(`signaturesRequired ${signaturesRequired} is below the protocol min_signers ${pricing.minSigners}`);
+    throw staleIfReused(
+      reads,
+      new Error(`signaturesRequired ${signaturesRequired} is below the protocol min_signers ${pricing.minSigners}`)
+    );
   }
   if (signaturesRequired > registry.nodeCount) {
-    throw new Error(
-      `signaturesRequired ${signaturesRequired} exceeds the ${registry.nodeCount} nodes of registry version ${registry.registryVersion}`
+    throw staleIfReused(
+      reads,
+      new Error(
+        `signaturesRequired ${signaturesRequired} exceeds the ${registry.nodeCount} nodes of registry version ${registry.registryVersion}`
+      )
     );
   }
 
+  const maxAgeMs = opts.maxAgeMs ?? 0;
+  if (!Number.isSafeInteger(maxAgeMs) || maxAgeMs < 0) {
+    throw new Error(`maxAgeMs must be a non-negative whole number of milliseconds, got ${opts.maxAgeMs}`);
+  }
   const priceAtomic = computeX402Price(pricing, signaturesRequired, registry.redundancyBuffer);
-  // Refuse an over-cap round before contacting any gateway.
-  checkX402PerRoundCap(priceAtomic, ctx.config.x402.maxPriceUsdcAtomic);
+  // Refuse an over-cap round before contacting any gateway. With a max age the gateway may quote a kept
+  // round at another price, so the cap is applied to whatever it quotes instead.
+  if (maxAgeMs === 0) {
+    try {
+      checkX402PerRoundCap(priceAtomic, ctx.config.x402.maxPriceUsdcAtomic);
+    } catch (error) {
+      throw staleIfReused(reads, error);
+    }
+  }
 
   return {
     source: canonicalSourceDocument(parsed),
@@ -433,7 +487,8 @@ async function planRound(ctx: X402RoundContext, opts: X402RoundOptions): Promise
     network,
     programId,
     pricing,
-    priceAtomic
+    priceAtomic,
+    maxAgeMs
   };
 }
 
@@ -444,8 +499,8 @@ interface PreparedPayment {
   accounts: PaymentAccounts;
 }
 
-async function preparePayment(ctx: X402RoundContext, plan: RoundPlan, payer: Address): Promise<PreparedPayment> {
-  const { endpoint, required } = await requestQuote(ctx.config.gatewayEndpoints, executeBody(plan), ctx.lifecycle?.signal);
+async function preparePayment(ctx: X402RoundContext, plan: RoundPlan, payer: Address, reads: Reads): Promise<PreparedPayment> {
+  const { endpoint, required } = await quoteRound(ctx.config.gatewayEndpoints, executeBody(plan), ctx.lifecycle?.signal, reads);
   const authority = await gatewayAuthority(ctx, endpoint);
   const accounts = await readPaymentAccounts(ctx.connection, {
     programId: plan.programId,
@@ -454,20 +509,39 @@ async function preparePayment(ctx: X402RoundContext, plan: RoundPlan, payer: Add
     authority
   });
 
-  const verified = verifyPaymentRequirements(required, {
-    network: plan.network,
-    payTo: accounts.payTo,
-    asset: plan.pricing.usdcMint,
-    amount: plan.priceAtomic,
-    payer,
-    memo: x402RequestMemo({
-      programId: plan.programId,
-      gatewayPda: accounts.gatewayPda,
-      sourceId: plan.sourceIdBytes,
-      signaturesRequired: plan.signaturesRequired,
-      registryVersion: plan.registryVersion
-    })
-  });
+  let verified: VerifiedPayment;
+  try {
+    verified = verifyPaymentRequirements(
+      required,
+      {
+        network: plan.network,
+        payTo: accounts.payTo,
+        asset: plan.pricing.usdcMint,
+        amount: plan.priceAtomic,
+        payer,
+        memo: x402RequestMemo({
+          programId: plan.programId,
+          gatewayPda: accounts.gatewayPda,
+          sourceId: plan.sourceIdBytes,
+          signaturesRequired: plan.signaturesRequired,
+          registryVersion: plan.registryVersion
+        })
+      },
+      plan.maxAgeMs > 0
+        ? {
+            maxAgeMs: plan.maxAgeMs,
+            programId: plan.programId,
+            gatewayPda: accounts.gatewayPda,
+            sourceId: plan.sourceIdBytes,
+            signaturesRequired: plan.signaturesRequired,
+            registryVersion: plan.registryVersion
+          }
+        : undefined
+    );
+  } catch (error) {
+    // A reused quote or price that no longer agrees with the other (a price or fee payer change).
+    throw staleIfReused(reads, error);
+  }
   if (ctx.config.x402.dailyCapsEnabled !== false) {
     checkX402SpendCap(verified.amount, ctx.config.x402.maxPriceUsdcAtomic, ctx.config.x402.maxSpendPerDayUsdcAtomic);
   } else {
@@ -478,15 +552,19 @@ async function preparePayment(ctx: X402RoundContext, plan: RoundPlan, payer: Add
 }
 
 /** The verified quote as a payable round, with the unsigned transaction that pays for it. */
-async function buildPayableRound(ctx: X402RoundContext, plan: RoundPlan, payer: Address): Promise<PreparedX402Round> {
-  const { endpoint, required, verified, accounts } = await preparePayment(ctx, plan, payer);
+async function buildPayableRound(ctx: X402RoundContext, plan: RoundPlan, payer: Address, reads: Reads): Promise<PreparedX402Round> {
+  // Read alongside the quote and the payment accounts rather than after them: the blockhash stays valid
+  // for about a minute, far longer than either takes.
+  const latest = ctx.connection.getLatestBlockhash();
+  latest.catch(() => undefined);
+  const { endpoint, required, verified, accounts } = await preparePayment(ctx, plan, payer, reads);
   if (accounts.payerBalance < verified.amount) {
     throw new Error(
       `insufficient USDC for this x402 round: ${payer} holds ${formatUsdcAtomic(accounts.payerBalance)} USDC in ${accounts.payerAta}, the round costs ${formatUsdcAtomic(verified.amount)} USDC`
     );
   }
 
-  const { blockhash, lastValidBlockHeight } = await ctx.connection.getLatestBlockhash();
+  const { blockhash, lastValidBlockHeight } = await latest;
   const transaction = buildPaymentTransaction({
     payer,
     feePayer: verified.feePayer,
@@ -520,7 +598,8 @@ async function buildPayableRound(ctx: X402RoundContext, plan: RoundPlan, payer: 
       signaturesRequired: plan.signaturesRequired,
       registryVersion: plan.registryVersion,
       messageSha256: paymentMessageSha256(transaction),
-      lastValidBlockHeight
+      lastValidBlockHeight,
+      ...(verified.reuse ? { reuse: verified.reuse } : {})
     },
     transaction,
     payerAta: accounts.payerAta,
@@ -577,6 +656,11 @@ async function submitPaidRound(
   if (outcome.kind === "ok") {
     return completeRound(round, outcome, startedAtMs);
   }
+  // Whatever went wrong, the next round reads everything afresh: a 400 or 402 may mean a reused quote or
+  // registry version the gateway no longer serves, and a 503 or no answer may mean the endpoint that gave
+  // the reused quote is down, while a fresh quote tries every configured gateway. This only drops reuse;
+  // the failed payment itself is never resent.
+  forgetX402Reads();
   throw paidOutcomeError(reconciliation, outcome);
 }
 
@@ -687,7 +771,8 @@ function completeRound(
         registryVersion: round.registryVersion,
         signaturesRequired: round.signaturesRequired,
         ...(round.output ? { output: round.output } : {}),
-        ...(round.fallbackWords ? { fallbackWords: round.fallbackWords } : {})
+        ...(round.fallbackWords ? { fallbackWords: round.fallbackWords } : {}),
+        ...(round.reuse ? { keptRound: { roundId: round.reuse.roundId, timestamp: round.reuse.timestamp } } : {})
       },
       startedAtMs
     );
@@ -698,6 +783,12 @@ function completeRound(
     );
   }
   const { matches, result } = response;
+  if (!matches && round.reuse) {
+    // Paid for by now: report the settled payment instead of returning another round than the one bought.
+    throw new Error(
+      `the gateway settled x402 payment ${receipt.transaction ?? `(memo ${receipt.memo})`} for kept round ${round.reuse.roundId} (timestamp ${round.reuse.timestamp}) but returned another (roundId ${String(asRecord(outcome.body.data)?.roundId)}, sourceId ${String(result.sourceId)}, timestamp ${String(result.timestamp)})`
+    );
+  }
   if (!matches) {
     // Paid for by now: report the settled payment instead of returning a foreign aggregate.
     throw new Error(
@@ -705,7 +796,7 @@ function completeRound(
     );
   }
 
-  return { result, payment: receipt };
+  return { result, payment: receipt, ...(round.reuse ? { reuse: round.reuse } : {}) };
 }
 
 /** The first endpoint that quotes the round; the paid request goes to that endpoint only. */
@@ -757,6 +848,139 @@ export async function gatewayAuthority(
   return authority;
 }
 
+/**
+ * A round's chain reads (registry selection, ProtocolConfig pricing) are reused for PLAN_READS_TTL_MS
+ * and a gateway's 402 quote for the same request body for QUOTE_TTL_MS, so a repeat round goes
+ * straight to the paid request. Nothing reused can cost money: the gateway verifies the payment
+ * against its own current terms before anything is reserved, a stale registry version is a 400 and
+ * a stale quote fails verification here or at the gateway (402). Such a failure before signing
+ * runs the round once more on fresh reads (`withFreshReads`); any failed paid request drops them all.
+ */
+const PLAN_READS_TTL_MS = 30_000;
+const QUOTE_TTL_MS = 5 * 60_000;
+const MAX_REUSED_QUOTES = 256;
+
+interface RegistrySelection {
+  registryVersion: number;
+  redundancyBuffer: number;
+  nodeCount: number;
+}
+interface Reused<T> {
+  at: number;
+  value: Promise<T>;
+}
+
+let reusedRegistries = new WeakMap<object, Reused<RegistrySelection>>();
+let reusedPricing = new WeakMap<object, Map<string, Reused<X402Pricing>>>();
+const reusedQuotes = new Map<string, { at: number; endpoint: string; required: unknown }>();
+
+/** Whether this attempt may reuse earlier reads (`fresh` false), and whether it did (`reused`). */
+interface Reads {
+  fresh: boolean;
+  reused: boolean;
+}
+
+/** Drops every reused read and quote. */
+export function forgetX402Reads(): void {
+  reusedRegistries = new WeakMap();
+  reusedPricing = new WeakMap();
+  reusedQuotes.clear();
+}
+
+function reuse<T>(entry: Reused<T> | undefined, ttlMs: number, reads: Reads): Promise<T> | undefined {
+  if (reads.fresh || !entry || Date.now() - entry.at >= ttlMs) return undefined;
+  reads.reused = true;
+  return entry.value;
+}
+
+function remember<T>(value: Promise<T>, store: (entry: Reused<T>) => void, drop: (entry: Reused<T>) => void): Promise<T> {
+  const entry = { at: Date.now(), value };
+  store(entry);
+  value.catch(() => drop(entry));
+  return value;
+}
+
+function readRegistrySelection(solana: Record<string, unknown>, reads: Reads): Promise<RegistrySelection> {
+  const registries = reusedRegistries;
+  return (
+    reuse(registries.get(solana), PLAN_READS_TTL_MS, reads) ??
+    remember(
+      requireMethod<[], Promise<RegistrySelection>>(solana, "getRegistrySelectionConfig")(),
+      (entry) => registries.set(solana, entry),
+      (entry) => registries.get(solana) === entry && registries.delete(solana)
+    )
+  );
+}
+
+function readPricing(connection: X402RoundContext["connection"], programId: Address, reads: Reads): Promise<X402Pricing> {
+  let byProgram = reusedPricing.get(connection);
+  if (!byProgram) {
+    byProgram = new Map();
+    reusedPricing.set(connection, byProgram);
+  }
+  const pricing = byProgram;
+  return (
+    reuse(pricing.get(programId), PLAN_READS_TTL_MS, reads) ??
+    remember(
+      readX402Pricing(connection, programId),
+      (entry) => pricing.set(programId, entry),
+      (entry) => pricing.get(programId) === entry && pricing.delete(programId)
+    )
+  );
+}
+
+/** The gateway's 402 quote for `body`, reused for QUOTE_TTL_MS. */
+async function quoteRound(
+  endpoints: string[],
+  body: Record<string, unknown>,
+  signal: AbortSignal | undefined,
+  reads: Reads
+): Promise<{ endpoint: string; required: unknown }> {
+  // A request that accepts an older value is quoted whatever the gateway keeps at that moment, so its
+  // quote is never reused: a reused one would offer a round that has aged since, or miss a newer one.
+  if (body.max_age_ms !== undefined) return requestQuote(endpoints, body, signal);
+  const key = JSON.stringify([endpoints, body]);
+  const cached = reusedQuotes.get(key);
+  if (!reads.fresh && cached && Date.now() - cached.at < QUOTE_TTL_MS) {
+    reads.reused = true;
+    return { endpoint: cached.endpoint, required: structuredClone(cached.required) };
+  }
+  const quote = await requestQuote(endpoints, body, signal);
+  reusedQuotes.delete(key);
+  reusedQuotes.set(key, { at: Date.now(), endpoint: quote.endpoint, required: structuredClone(quote.required) });
+  if (reusedQuotes.size > MAX_REUSED_QUOTES) {
+    const oldest = reusedQuotes.keys().next().value;
+    if (oldest !== undefined) reusedQuotes.delete(oldest);
+  }
+  return quote;
+}
+
+const STALE_READ = Symbol("x402 stale read");
+
+/** Marks an error raised on reused reads as one that fresh reads may not raise. */
+function staleIfReused(reads: Reads, error: unknown): unknown {
+  if (reads.reused && error instanceof Error) Object.defineProperty(error, STALE_READ, { value: true });
+  return error;
+}
+
+/**
+ * Runs `attempt` on reused reads, and once more on fresh ones when it failed in a way a stale read
+ * explains: a check here marked by `staleIfReused`, or the gateway refusing the request (HTTP 400, a
+ * registry version it no longer serves). Only for work before signing: nothing is spent by then.
+ */
+async function withFreshReads<T>(ctx: Pick<X402RoundContext, "lifecycle">, attempt: (reads: Reads) => Promise<T>): Promise<T> {
+  const reads: Reads = { fresh: false, reused: false };
+  try {
+    return await attempt(reads);
+  } catch (error) {
+    const stale =
+      error instanceof Error && ((error as { [STALE_READ]?: boolean })[STALE_READ] === true || (error as { status?: unknown }).status === 400);
+    if (!reads.reused || !stale || ctx.lifecycle?.signal.aborted) throw error;
+    forgetX402Reads();
+    return attempt({ fresh: true, reused: false });
+  }
+}
+
 const clusterNetworks = new WeakMap<object, Promise<string>>();
 
 /** CAIP-2 id of the SOLANA_RPC cluster: `solana:` + the first 32 chars of its genesis hash. */
@@ -780,7 +1004,8 @@ function executeBody(plan: RoundPlan): Record<string, unknown> {
     signatures_required: plan.signaturesRequired,
     registry_version: plan.registryVersion,
     source: plan.source,
-    sourceId: `0x${plan.sourceId}`
+    sourceId: `0x${plan.sourceId}`,
+    ...(plan.maxAgeMs > 0 ? { max_age_ms: plan.maxAgeMs } : {})
   };
 }
 
@@ -818,6 +1043,32 @@ function decodeHeader(value: string | null): Record<string, unknown> | undefined
   } catch {
     return undefined;
   }
+}
+
+/** The kept round an unverified quote names (`extensions.reuse`), shape-checked only. */
+function quotedKeptRound(envelope: Record<string, unknown>): Record<string, unknown> | undefined {
+  const reuse = asRecord(asRecord(envelope.extensions)?.reuse);
+  if (!reuse) return undefined;
+  const { roundId, timestamp, ageMs } = reuse;
+  if (typeof roundId !== "string" || !/^[0-9a-fA-F]{64}$/.test(roundId) || !Number.isSafeInteger(timestamp)) {
+    throw new Error("Invalid kept-round quote (extensions.reuse)");
+  }
+  return {
+    roundId: `0x${roundId.toLowerCase()}`,
+    timestamp,
+    ...(Number.isSafeInteger(ageMs) ? { gatewayAgeMs: ageMs } : {})
+  };
+}
+
+/** A verified kept-round quote as the tools report it. */
+export function reuseSummary(reuse: VerifiedReuse, freshPriceAtomic?: bigint): Record<string, unknown> {
+  return {
+    roundId: `0x${reuse.roundId}`,
+    timestamp: reuse.timestamp,
+    ageMs: reuse.ageMs,
+    maxAgeMs: reuse.maxAgeMs,
+    ...(freshPriceAtomic !== undefined ? { freshRoundPriceAtomicUsdc: freshPriceAtomic.toString() } : {})
+  };
 }
 
 /** The 402's resource description, echoed in the payload; descriptive only. */

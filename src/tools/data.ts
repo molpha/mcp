@@ -21,6 +21,7 @@ import { deriveSource, dryRun, listTemplates, type DataRequest, type DataTemplat
 import { errorResult, jsonResult, type JsonToolResult } from "../mcp.js";
 import { registerExecuteSubscriptionRoundTool } from "./execute_subscription_round.js";
 import { registerExecuteX402RoundTool } from "./execute_x402_round.js";
+import { maxAgeMsSchema } from "./round.js";
 import { type ToolServer } from "./types.js";
 
 /** Tool names for the catalog's templates; a template not listed gets `data_<id>`. */
@@ -28,24 +29,57 @@ const TOOL_NAMES: Record<string, string> = {
   "account.balance": "get_balance",
   "chain.head": "get_chain_head",
   "curve.priceOracle": "get_curve_oracle_price",
+  "dex.ekubo.price": "get_ekubo_price",
   "dex.pool.price": "get_pool_price",
   "dex.pool.reserves": "get_pool_reserve",
   "dex.pool.snapshot": "get_pool_snapshot",
   "dex.pool.twap": "get_pool_twap",
+  "dex.pool.twapDeviation": "get_pool_twap_deviation",
+  "energy.eia": "get_eia_series",
   "erc4626.sharePrice": "get_vault_share_price",
   "evm.storage": "get_storage_slot",
+  "fx.reference": "get_fx_reference_rate",
+  "lei.status": "get_lei_status",
   "lending.aave.reserve": "get_aave_reserve",
   "lending.aave.totals": "get_aave_totals",
+  "lending.aave4.hub": "get_aave4_hub",
+  "lending.aave4.spoke": "get_aave4_spoke",
+  "lending.compound.market": "get_compound_market",
+  "lending.euler.vault": "get_euler_vault",
+  "lending.fluid.token": "get_fluid_token",
+  "lending.kamino.reserve": "get_kamino_reserve",
+  "lending.marginfi.bank": "get_marginfi_bank",
   "lending.morpho.market": "get_morpho_market",
+  "lending.vesu.market": "get_vesu_market",
+  "lst.marketDeviation": "get_lst_market_deviation",
   "lst.rate": "get_lst_rate",
+  "macro.bea": "get_bea_series",
+  "macro.bls": "get_bls_series",
   "oracle.compare": "compare_oracles",
+  "oracle.staleness": "get_oracle_staleness",
+  "perp.gmx.funding": "get_gmx_funding",
+  "perp.gmx.openInterest": "get_gmx_open_interest",
+  "perp.hyperliquid.funding": "get_hyperliquid_funding",
+  "perp.hyperliquid.openInterest": "get_hyperliquid_open_interest",
+  "perp.hyperliquid.positionHealth": "get_hyperliquid_position_health",
+  "perp.hyperliquid.price": "get_hyperliquid_price",
   "position.aave.health": "get_aave_health_factor",
   "position.aave.liquidationDistance": "get_aave_liquidation_distance",
+  "position.aave4.health": "get_aave4_health_factor",
   "position.morpho.health": "get_morpho_health_factor",
   "price.median": "get_median_price",
+  "random.drand": "get_drand_randomness",
+  "rates.fomcTarget": "get_fomc_target",
+  "rates.reference": "get_reference_rate",
+  "savings.sky": "get_sky_savings_rate",
+  "stable.depeg": "get_stablecoin_depeg",
   "supply.reconcile": "reconcile_supply",
+  "token.controls": "get_token_controls",
   "token.snapshot": "get_token_snapshot",
-  "token.supply": "get_token_supply"
+  "token.supply": "get_token_supply",
+  "treasury.avgRate": "get_treasury_avg_rate",
+  "treasury.debt": "get_treasury_debt",
+  "treasury.parYield": "get_treasury_par_yield"
 };
 
 export function dataToolName(id: string): string {
@@ -247,6 +281,9 @@ export function registerDataTools(server: ToolServer, dependencies: ToolDependen
         chains: z.array(z.enum(["evm", "starknet", "solana"])).min(1).optional().describe("Build verifier arguments for these chains (default all three)."),
         autoSubmit: z.boolean().optional().describe("Also submit the attestation to Solana (needs \"solana\" in chains)."),
         maxAge: z.number().int().nonnegative().optional().describe("The verifier freshness window in seconds, as in execute_subscription_round. Not a template parameter: those go in `params`."),
+        maxAgeMs: maxAgeMsSchema.describe(
+          "payment \"x402\" only: accept a value the gateway signed up to this many milliseconds ago instead of a new round, as in execute_x402_round (the server verifies the kept round before paying). Omitted or 0: a new round. Not a template parameter."
+        ),
         dryRun: z.boolean().optional().describe("Preview the round without signing or paying.")
       },
       outputSchema: signedOutput,
@@ -263,13 +300,18 @@ export function registerDataTools(server: ToolServer, dependencies: ToolDependen
           chains?: Array<"evm" | "starknet" | "solana">;
           autoSubmit?: boolean;
           maxAge?: number;
+          maxAgeMs?: number;
           dryRun?: boolean;
         }
       ) => {
+        const payment = args.payment ?? "subscription";
+        if (args.maxAgeMs && payment !== "x402") {
+          throw new Error('maxAgeMs (signed-value reuse) is only supported with payment: "x402" for now. Omit it, or set payment: "x402".');
+        }
         const req = requestOf(args);
         const { config } = await (dependencies.getContext ?? getMolphaContext)();
         const derived = await deriveSource(config, req);
-        const tool = roundTool(args.payment ?? "subscription", dependencies);
+        const tool = roundTool(payment, dependencies);
         const roundArgs = z.object(tool.inputSchema).parse({
           source: derived.source,
           sourceId: derived.sourceId,
@@ -277,6 +319,7 @@ export function registerDataTools(server: ToolServer, dependencies: ToolDependen
           chains: args.chains ?? ["evm", "starknet", "solana"],
           ...(args.autoSubmit !== undefined ? { autoSubmit: args.autoSubmit } : {}),
           ...(args.maxAge !== undefined ? { maxAge: args.maxAge } : {}),
+          ...(args.maxAgeMs ? { maxAgeMs: args.maxAgeMs } : {}),
           ...(args.dryRun !== undefined ? { dryRun: args.dryRun } : {})
         });
         const result = await tool.handler(roundArgs);

@@ -7,6 +7,7 @@ import { flattenAttestation } from "./artifacts.js";
 import { normalizeSourceId } from "./hex.js";
 import { requireSdkExport } from "./sdk.js";
 import { formatSourceValue, type SourceOutput } from "./source.js";
+import { pullRoundId } from "./x402-payment.js";
 
 /** How far a returned round's gateway-assigned timestamp may sit from this host's clock. */
 const ROUND_CLOCK_TOLERANCE_MS = 120_000;
@@ -27,6 +28,12 @@ export interface ExpectedRound {
    * Without them (no policy) no outcome is reported, whatever the gateway's unsigned label says.
    */
   fallbackWords?: string[];
+  /**
+   * Set for a kept round bought by signed-value reuse: the round the quote named. The response must be
+   * that round (its signed timestamp exactly, and the round ID rebuilt from the signed payload), rather
+   * than one stamped around now, and it is reported with `fresh: false` and its age by this host's clock.
+   */
+  keptRound?: { roundId: string; timestamp: number };
 }
 
 export interface RoundResponse {
@@ -48,16 +55,19 @@ export interface RoundResponse {
  * for a keccak256 output and only if it hashes to the signed value.
  */
 export function readRoundResponse(body: Record<string, unknown>, expected: ExpectedRound, startedAtMs: number): RoundResponse {
-  const data = flattenAttestation(asRecord(body.data) ?? {});
+  const raw = asRecord(body.data) ?? {};
+  const data = flattenAttestation(raw);
   const timestamp = Number(data.timestamp);
   const sameRequest =
     normalizeSourceId(String(data.sourceId ?? "")) === expected.sourceId &&
     Number(data.registryVersion) === expected.registryVersion &&
     Number(data.signaturesRequired) === expected.signaturesRequired;
-  const stampedNow =
-    Number.isSafeInteger(timestamp) &&
-    timestamp >= startedAtMs - ROUND_CLOCK_TOLERANCE_MS &&
-    timestamp <= Date.now() + ROUND_CLOCK_TOLERANCE_MS;
+  const kept = expected.keptRound;
+  const stampedNow = kept
+    ? sameRequest && isKeptRound(raw, data, expected, kept)
+    : Number.isSafeInteger(timestamp) &&
+      timestamp >= startedAtMs - ROUND_CLOCK_TOLERANCE_MS &&
+      timestamp <= Date.now() + ROUND_CLOCK_TOLERANCE_MS;
 
   const preimage = typeof data.valuePreimage === "string" && data.valuePreimage !== "" ? data.valuePreimage : undefined;
   if (preimage !== undefined && expected.output) {
@@ -83,11 +93,34 @@ export function readRoundResponse(body: Record<string, unknown>, expected: Expec
       signersBitmap: data.signersBitmap,
       s: data.s,
       commitmentAddr: data.commitmentAddr,
-      fresh: data.fresh ?? true,
+      // A kept round is not fresh whatever the gateway's unsigned flag says; its age is read off the signed timestamp.
+      ...(kept ? { fresh: false, ageMs: Math.max(0, Date.now() - timestamp) } : { fresh: data.fresh ?? true }),
       ...(preimage !== undefined ? { valuePreimage: preimage } : {}),
       ...policyOutcome(data, expected.fallbackWords)
     }
   };
+}
+
+/** The response is the kept round the quote named: the same signed timestamp and round ID. */
+function isKeptRound(
+  raw: Record<string, unknown>,
+  data: Record<string, unknown>,
+  expected: ExpectedRound,
+  kept: { roundId: string; timestamp: number }
+): boolean {
+  const timestamp = Number(data.timestamp);
+  if (!Number.isSafeInteger(timestamp) || timestamp !== kept.timestamp) return false;
+  const reported = typeof raw.roundId === "string" ? raw.roundId.replace(/^0[xX]/, "").toLowerCase() : undefined;
+  if (reported !== kept.roundId) return false;
+  // The ID of the round the signed payload is for, rebuilt here: what was paid for is what was signed.
+  return (
+    pullRoundId({
+      sourceId: Buffer.from(expected.sourceId, "hex"),
+      signaturesRequired: Number(data.signaturesRequired),
+      registryVersion: Number(data.registryVersion),
+      timestamp
+    }) === kept.roundId
+  );
 }
 
 /**

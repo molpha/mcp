@@ -50,7 +50,19 @@ export const signedArtifactSchema = z.object({
     .describe(
       "Display string for attestation.payload.value, rendered from the source's declared output (a scaled decimal for int256/uint256, true/false for bool, text for string32, else hex). Not signed on its own: do not consume it without the attestation."
     ),
-  fresh: z.boolean().describe("Whether the value was freshly fetched this round. Not signed."),
+  fresh: z
+    .boolean()
+    .describe(
+      "true: the round ran for this request. false: a round the gateway signed earlier, served because the request accepted an older value (maxAgeMs); its signed timestamp says when. Not signed."
+    ),
+  ageMs: z
+    .number()
+    .int()
+    .nonnegative()
+    .optional()
+    .describe(
+      "With fresh false: the age of attestation.payload.timestamp, in ms, by this server's clock when the response arrived. Not signed: recompute it from the signed timestamp when it matters."
+    ),
   valuePreimage: z
     .string()
     .optional()
@@ -113,6 +125,7 @@ export function flattenAttestation(input: Record<string, unknown>): Record<strin
     s: signature.s ?? signature.signature,
     commitmentAddr: signature.commitmentAddr ?? signature.commitment,
     fresh: input.fresh ?? true,
+    ...(typeof input.ageMs === "number" ? { ageMs: input.ageMs } : {}),
     ...(typeof input.valuePreimage === "string" && input.valuePreimage !== "" ? { valuePreimage: input.valuePreimage } : {}),
     // A source with a policy (node-client docs/policy.md): conclusive, or fallback with its reason.
     ...(input.outcome === "conclusive" || input.outcome === "fallback" ? { outcome: input.outcome } : {}),
@@ -190,6 +203,7 @@ export function toAttestationArtifact(result: Record<string, unknown>): Attestat
   return {
     value: String(normalized.value ?? ""),
     fresh: Boolean(normalized.fresh ?? true),
+    ...(typeof normalized.ageMs === "number" ? { ageMs: normalized.ageMs } : {}),
     ...(typeof normalized.valuePreimage === "string" ? { valuePreimage: normalized.valuePreimage } : {}),
     // The policy label (flattenAttestation keeps only a known one, and a reason only with a fallback).
     ...(normalized.outcome === "conclusive" || normalized.outcome === "fallback" ? { outcome: normalized.outcome } : {}),

@@ -24,8 +24,8 @@ const source = priceSource({ url: "https://example.com/finalized", path: "$.valu
 const walletA = Keypair.generate().publicKey.toBase58();
 const walletB = Keypair.generate().publicKey.toBase58();
 const canary = "CANARY_NEVER_LOG_882197";
-// 19 session, x402 and read tools (analyze_source and simulate_source among them), plus the Molpha Data read tools: list_data_templates, read_data and 21 template tools.
-const HOSTED_TOOLS = 19 + 23;
+// 19 session, x402 and read tools (analyze_source and simulate_source among them), plus the Molpha Data read tools: list_data_templates, read_data and 54 template tools.
+const HOSTED_TOOLS = 19 + 56;
 /** What a client configured for the removed per-request signer scheme still sends. */
 function legacySignerHeaders(wallet = walletA) {
   return { "X-Molpha-Signer": "privy", "X-Molpha-Privy-App-Id": canary + "app", "X-Molpha-Privy-App-Secret": canary + "secret", "X-Molpha-Privy-Wallet-Id": canary + "wallet", "X-Molpha-Privy-Wallet-Address": wallet };

@@ -20,6 +20,7 @@ import {
   conflictRetryDelayMs,
   executePreparedX402Round,
   executeX402Round,
+  forgetX402Reads,
   fetchX402Status,
   prepareX402Round,
   previewX402Round,
@@ -33,9 +34,12 @@ import {
   computeX402Price,
   deriveGatewayPda,
   deriveProtocolConfigPda,
+  pullRoundId,
   verifyPaymentRequirements,
   x402RequestMemo,
-  type ExpectedPayment
+  x402ReuseMemo,
+  type ExpectedPayment,
+  type ExpectedReuse
 } from "../../src/x402-payment.js";
 import { loadChallengeKeys, sealChallenge } from "../../src/challenge.js";
 import { GOLDEN_SOURCE_ID, GOLDEN_CANONICAL, parseTestSource, priceSource, word, type TestSource } from "./sources.js";
@@ -59,6 +63,8 @@ const sourceId = feedSource.bareId;
 const accountsCoder = new BorshAccountsCoder(requireSdkExport<Idl>("MOLPHA_IDL"));
 // x402RoundBase 50_000 + (2 signatures + 1 redundancy) * 5
 const PRICE = 50_015n;
+/** The gateway's default reuse price (reuse.price_atomic). */
+const REUSE_PRICE = "10000";
 
 const randomAddress = (): Address => address(Keypair.generate().publicKey.toBase58());
 const b64 = (value: unknown): string => Buffer.from(JSON.stringify(value)).toString("base64");
@@ -119,6 +125,21 @@ interface FakeGatewayOptions {
   top?: Record<string, unknown>;
   /** The packed value the gateway signs. Defaults to 42 at 8 decimals. */
   value?: string;
+  /** Keeps one signed round and quotes it to a request with max_age_ms (signed-value reuse). */
+  kept?: KeptRoundOptions;
+}
+
+interface KeptRoundOptions {
+  /** The kept round's signed timestamp, unix ms. Defaults to 5 s before setup, on the tick grid. */
+  timestamp?: number;
+  /** The gateway's reuse price. Defaults to REUSE_PRICE. */
+  price?: string;
+  /** Quotes the kept round even to a request that sent no max_age_ms. */
+  always?: boolean;
+  /** Mutates the kept round's 402 body (`accepts[0]`, `extensions.reuse`), as an untrusted gateway could. */
+  tamper?: (required: { accepts: Array<Record<string, unknown>>; extensions: { reuse: Record<string, unknown> } }) => void;
+  /** Overrides fields of the served attestation payload, or of `data` beside it (for example `roundId`). */
+  served?: { payload?: Record<string, unknown>; top?: Record<string, unknown> };
 }
 
 interface Env {
@@ -136,12 +157,15 @@ interface Env {
   fetch: ReturnType<typeof vi.fn>;
   connection: {
     getLatestBlockhash: ReturnType<typeof vi.fn>;
+    getAccountInfo: ReturnType<typeof vi.fn>;
     getMultipleAccountsInfo: ReturnType<typeof vi.fn>;
     getBlockHeight: ReturnType<typeof vi.fn>;
   };
   quotes: Array<Record<string, unknown>>;
   payments: Array<{ endpoint: string; body: Record<string, unknown>; payload: Record<string, unknown>; tx: VersionedTransaction }>;
   memo: string;
+  /** The kept round, when `gateway.kept` is set: its timestamp, ID (bare hex) and memo, as the gateway derives them. */
+  kept?: { timestamp: number; roundId: string; memo: string; price: string };
 }
 
 let endpointCounter = 0;
@@ -241,6 +265,12 @@ async function setup(
   const quotes: Env["quotes"] = [];
   const payments: Env["payments"] = [];
   const gw = options.gateway ?? {};
+  let kept: Env["kept"];
+  if (gw.kept) {
+    const timestamp = gw.kept.timestamp ?? Math.floor((Date.now() - 5_000) / ROUND_TICK_MS) * ROUND_TICK_MS;
+    const roundId = pullRoundId({ sourceId: Buffer.from(sourceId, "hex"), signaturesRequired: 2, registryVersion: 3, timestamp });
+    kept = { timestamp, roundId, memo: x402ReuseMemo({ programId, gatewayPda, roundId }), price: gw.kept.price ?? REUSE_PRICE };
+  }
   const fetchMock = vi.fn(async (url: string | URL, init?: RequestInit) => {
     const href = String(url);
     if (href.startsWith(unreachable)) throw new TypeError("fetch failed");
@@ -258,7 +288,13 @@ async function setup(
 
     const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
     // The gateway assigns the round's timestamp; a body that names one is from the old protocol.
-    expect(Object.keys(body).sort()).toEqual(["registry_version", "signatures_required", "source", "sourceId"]);
+    expect(Object.keys(body).filter((key) => key !== "max_age_ms").sort()).toEqual([
+      "registry_version",
+      "signatures_required",
+      "source",
+      "sourceId"
+    ]);
+    if (body.max_age_ms !== undefined) expect(Number.isInteger(body.max_age_ms) && Number(body.max_age_ms) > 0).toBe(true);
     // The gateway derives the ID itself and refuses a body whose sourceId differs, so the memo cannot name another source.
     expect(body.sourceId).toBe(`0x${sourceId}`);
     expect(body.source).toEqual(JSON.parse(feed.canonical));
@@ -273,6 +309,21 @@ async function setup(
       extra: { feePayer, memo }
     };
     const paymentHeader = (init?.headers as Record<string, string> | undefined)?.["PAYMENT-SIGNATURE"];
+    // agentexec serveKept: a request with max_age_ms is quoted the kept round, at the reuse price, its memo naming it.
+    const keptRequirements = kept && { ...requirements, amount: kept.price, extra: { feePayer, memo: kept.memo } };
+    const quotesKept = kept !== undefined && (gw.kept?.always === true || body.max_age_ms !== undefined);
+
+    if (!paymentHeader && quotesKept) {
+      quotes.push(body);
+      const required = {
+        x402Version: 2,
+        resource: { url: `${endpoint}/v1/x402/execute`, description: `Molpha signed value: kept round ${kept!.roundId}`, mimeType: "application/json" },
+        accepts: [structuredClone(keptRequirements!) as Record<string, unknown>],
+        extensions: { reuse: { roundId: kept!.roundId, timestamp: kept!.timestamp, ageMs: Math.max(0, Date.now() - kept!.timestamp) } as Record<string, unknown> }
+      };
+      gw.kept!.tamper?.(required);
+      return jsonResponse(402, required, { "PAYMENT-REQUIRED": b64(required) });
+    }
 
     if (!paymentHeader) {
       quotes.push(body);
@@ -294,6 +345,37 @@ async function setup(
     payments.push({ endpoint, body, payload, tx });
     const override = gw.onPaid?.(payments.length);
     if (override) return override;
+
+    const acceptedMemo = (payload.accepted as { extra?: { memo?: string } }).extra?.memo;
+    if (kept && acceptedMemo !== memo) {
+      // A payment whose memo names the kept round buys that round's own attestation; nothing is dispatched.
+      expect(payload.accepted).toEqual(keptRequirements);
+      return jsonResponse(
+        200,
+        {
+          status: "completed",
+          data: {
+            roundId: kept.roundId,
+            attestation: {
+              payload: {
+                value: gw.value ?? word(42n * 10n ** 8n),
+                sourceId,
+                registryVersion: body.registry_version,
+                signaturesRequired: body.signatures_required,
+                timestamp: kept.timestamp,
+                ...gw.kept?.served?.payload
+              },
+              signature: { signature: "11".repeat(32), commitment: "22".repeat(20), signersBitmap: "3" }
+            },
+            value: "42",
+            fresh: false,
+            ageMs: Math.max(0, Date.now() - kept.timestamp),
+            ...gw.kept?.served?.top
+          }
+        },
+        { "PAYMENT-RESPONSE": b64({ success: true, transaction: SETTLEMENT_TX, network: NETWORK, payer }) }
+      );
+    }
 
     // payment.Decode: the echoed requirements must equal the server's exactly.
     expect(payload.accepted).toEqual(requirements);
@@ -341,7 +423,7 @@ async function setup(
     config,
     connection: connection as unknown as X402SignerContext["connection"],
     signer,
-    solana: { getRegistrySelectionConfig: async () => ({ registryVersion: 3, redundancyBuffer: 1, nodeCount: 3 }) },
+    solana: { getRegistrySelectionConfig: vi.fn(async () => ({ registryVersion: 3, redundancyBuffer: 1, nodeCount: 3 })) },
     gateway: { fetchGatewayInfo: vi.fn(async () => ({ gatewayAuthority: authority })) }
   };
 
@@ -361,7 +443,8 @@ async function setup(
     connection,
     quotes,
     payments,
-    memo
+    memo,
+    ...(kept ? { kept } : {})
   };
 }
 
@@ -369,10 +452,12 @@ const round = { source, signaturesRequired: 2 };
 
 beforeEach(() => {
   resetGuardrailCounters();
+  forgetX402Reads();
 });
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 
 describe("x402RequestMemo", () => {
@@ -585,8 +670,9 @@ describe("executeX402Round", () => {
 
     await expect(executeX402Round(env.ctx, round)).rejects.toThrow(error);
     expect(env.payments).toHaveLength(0);
-    expect(env.connection.getLatestBlockhash).not.toHaveBeenCalled();
     expect(x402SpentToday()).toBe(0n);
+    // Nothing was reused, so a mismatch is the gateway's answer, not a stale read: asked once.
+    expect(env.quotes).toHaveLength(1);
   });
 
   it("refuses a round above the per-round cap before contacting any gateway", async () => {
@@ -635,7 +721,7 @@ describe("executeX402Round", () => {
     expect(x402SpentToday()).toBe(PRICE);
   });
 
-  it("pays for every call: two in a row both succeed, each with its own quote and payment", async () => {
+  it("pays for every call: two in a row both succeed, each with its own payment, the second on the first's quote", async () => {
     const env = await setup();
 
     const first = await executeX402Round(env.ctx, round);
@@ -643,9 +729,65 @@ describe("executeX402Round", () => {
 
     expect(first.payment.memo).toBe(env.memo);
     expect(second.payment.memo).toBe(env.memo);
-    expect(env.quotes).toHaveLength(2);
+    expect(env.quotes).toHaveLength(1);
     expect(env.payments).toHaveLength(2);
+    expect(env.payments[0]!.tx.message.recentBlockhash).not.toBe(env.payments[1]!.tx.message.recentBlockhash);
     expect(x402SpentToday()).toBe(2n * PRICE);
+    // The registry and ProtocolConfig were read once; the payer's accounts and a blockhash every round.
+    expect(env.ctx.solana.getRegistrySelectionConfig).toHaveBeenCalledTimes(1);
+    expect(env.connection.getAccountInfo).toHaveBeenCalledTimes(1);
+    expect(env.connection.getMultipleAccountsInfo).toHaveBeenCalledTimes(2);
+    expect(env.connection.getLatestBlockhash).toHaveBeenCalledTimes(2);
+  });
+
+  it("reads the registry, the price and a quote again once they are older than their reuse time", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const env = await setup();
+
+    await executeX402Round(env.ctx, round);
+    vi.setSystemTime(Date.now() + 31_000);
+    await executeX402Round(env.ctx, round);
+    expect(env.ctx.solana.getRegistrySelectionConfig).toHaveBeenCalledTimes(2);
+    expect(env.quotes).toHaveLength(1);
+    vi.setSystemTime(Date.now() + 5 * 60_000);
+    await executeX402Round(env.ctx, round);
+    expect(env.quotes).toHaveLength(2);
+    expect(env.payments).toHaveLength(3);
+  });
+
+  it("retries a reused quote that the current price contradicts once on fresh reads, before signing", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const env = await setup();
+    await executeX402Round(env.ctx, round);
+
+    // The registry's redundancy buffer grows, so the protocol price grows; the gateway still quotes PRICE.
+    vi.setSystemTime(Date.now() + 31_000);
+    env.ctx.solana.getRegistrySelectionConfig = vi.fn(async () => ({ registryVersion: 3, redundancyBuffer: 2, nodeCount: 3 }));
+
+    await expect(executeX402Round(env.ctx, round)).rejects.toThrow(/amount mismatch/);
+    // The reused quote failed, the retry asked the gateway (one new quote), and that failed too: one retry only.
+    expect(env.quotes).toHaveLength(2);
+    expect(env.ctx.solana.getRegistrySelectionConfig).toHaveBeenCalledTimes(2);
+    expect(env.payments).toHaveLength(1);
+    expect(x402SpentToday()).toBe(PRICE);
+  });
+
+  it.each([
+    ["a payment (402)", () => jsonResponse(402, { x402Version: 2, error: "invalid payment: facilitator rejected payment", accepts: [] }), X402PaymentRequiredError],
+    ["the request (400, e.g. a registry version it no longer serves)", () => jsonResponse(400, { error: "registry version or quorum does not match current snapshot" }), Error],
+    // The endpoint that gave the reused quote may be down: a fresh quote tries every configured gateway.
+    ["the request with 503 (a round that may have settled)", () => jsonResponse(503, { error: "service unavailable" }), X402PaymentOutcomeUnknownError]
+  ] as const)("asks for a new quote after the gateway refused %s made on a reused quote", async (_label, answer, errorType) => {
+    let refuse = false;
+    const env = await setup({ gateway: { onPaid: () => (refuse ? answer() : undefined) } });
+    await executeX402Round(env.ctx, round);
+    refuse = true;
+    await expect(executeX402Round(env.ctx, round)).rejects.toBeInstanceOf(errorType);
+    expect(env.quotes).toHaveLength(1);
+    refuse = false;
+    await executeX402Round(env.ctx, round);
+    expect(env.quotes).toHaveLength(2);
+    expect(env.payments).toHaveLength(3);
   });
 
   it("waits one full round tick plus a small jitter before repeating a request answered with 409", () => {
@@ -962,7 +1104,7 @@ describe("prepareX402Round and executePreparedX402Round", () => {
     const env = await setup({ payerBalance: PRICE - 1n });
 
     await expect(prepareX402Round(keyless(env), round, env.payer)).rejects.toThrow(/insufficient USDC/);
-    expect(env.connection.getLatestBlockhash).not.toHaveBeenCalled();
+    expect(env.payments).toHaveLength(0);
   });
 });
 
@@ -1284,5 +1426,410 @@ describe("hosted prepare_x402_round and execute_x402_round tools", () => {
 
     await callTool("execute_x402_round", call, hosted(env));
     expect(await callToolError("execute_x402_round", call, hosted(env))).toMatchObject({ code: "round_conflict", status: 409 });
+  });
+});
+
+describe("signed-value reuse (maxAgeMs)", () => {
+  describe("pullRoundId and x402ReuseMemo", () => {
+    it("matches the gateway's and node client's round ID golden vector", () => {
+      // gateway internal/gateway/features/execute/mapping/mapping_test.go TestRoundIDGoldenVector, locked with the node client.
+      expect(
+        pullRoundId({ sourceId: Buffer.alloc(32, 0x11), signaturesRequired: 3, registryVersion: 4, timestamp: 1_700_000_000_000 })
+      ).toBe("9037b9929cbb82f82a5f4f31438e749186f9e79fc6743ccb14074cc9b4ad1e99");
+    });
+
+    it("matches the gateway's reuse.PaymentMemo", () => {
+      // Printed by the gateway's reuse.PaymentMemo (feat/signed-value-reuse) for the program and gateway PDA of
+      // the x402RequestMemo golden vector above, and the round ID golden vector.
+      expect(
+        x402ReuseMemo({
+          programId: address("MoLFnEbuMS5gWnXNfUMLAYSqRM3eQZKWRzjeMQfqbT3"),
+          gatewayPda: address("H6DDMmWivXh8GdBaxwsZQbwWXwKwPSx3SdmSyJV24yXd"),
+          roundId: "9037b9929cbb82f82a5f4f31438e749186f9e79fc6743ccb14074cc9b4ad1e99"
+        })
+      ).toBe("e9c91158fb165ad8b02d8a4ded0754e8d9068f661b952567e2c3dae9283da740");
+    });
+
+    it("commits to the source, quorum, registry version and timestamp", () => {
+      const base = { sourceId: Buffer.alloc(32, 1), signaturesRequired: 2, registryVersion: 3, timestamp: 1_750_000_000_000 };
+      const ids = [
+        base,
+        { ...base, sourceId: Buffer.alloc(32, 2) },
+        { ...base, signaturesRequired: 3 },
+        { ...base, registryVersion: 4 },
+        { ...base, timestamp: base.timestamp + 100 }
+      ].map(pullRoundId);
+      expect(new Set(ids).size).toBe(ids.length);
+    });
+  });
+
+  describe("verifyPaymentRequirements on a kept-round quote", () => {
+    const NOW = 1_750_000_010_000;
+    const TIMESTAMP = 1_750_000_005_000;
+    const payer = randomAddress();
+    const feePayer = randomAddress();
+    const gatewayPda = randomAddress();
+    const reuse: ExpectedReuse = {
+      maxAgeMs: 10_000,
+      programId,
+      gatewayPda,
+      sourceId: Buffer.from(sourceId, "hex"),
+      signaturesRequired: 2,
+      registryVersion: 3,
+      nowMs: NOW
+    };
+    const roundId = pullRoundId({ ...reuse, timestamp: TIMESTAMP });
+    const keptMemo = x402ReuseMemo({ programId, gatewayPda, roundId });
+    const expected: ExpectedPayment = {
+      network: NETWORK,
+      payTo: randomAddress(),
+      asset: randomAddress(),
+      amount: PRICE,
+      memo: x402RequestMemo({ programId, gatewayPda, sourceId: reuse.sourceId, signaturesRequired: 2, registryVersion: 3 }),
+      payer
+    };
+    const required = (mutate: (body: { accepts: Array<Record<string, unknown>>; extensions: { reuse: Record<string, unknown> } }) => void = () => {}) => {
+      const body = {
+        x402Version: 2,
+        accepts: [
+          {
+            scheme: "exact",
+            network: NETWORK,
+            amount: REUSE_PRICE,
+            asset: expected.asset,
+            payTo: expected.payTo,
+            maxTimeoutSeconds: 60,
+            extra: { feePayer, memo: keptMemo }
+          } as Record<string, unknown>
+        ],
+        extensions: { reuse: { roundId, timestamp: TIMESTAMP, ageMs: 5_000 } as Record<string, unknown> }
+      };
+      mutate(body);
+      return body;
+    };
+
+    it("accepts it, with the round rebuilt here and its age by this clock", () => {
+      const verified = verifyPaymentRequirements(required(), expected, reuse);
+      expect(verified).toMatchObject({ amount: 10_000n, memo: keptMemo, feePayer, payTo: expected.payTo, asset: expected.asset });
+      expect(verified.reuse).toEqual({ roundId, timestamp: TIMESTAMP, ageMs: 5_000, maxAgeMs: 10_000 });
+      // Uppercase hex is the same round.
+      expect(
+        verifyPaymentRequirements(required((body) => (body.extensions.reuse.roundId = roundId.toUpperCase())), expected, reuse).reuse?.roundId
+      ).toBe(roundId);
+    });
+
+    it("leaves a new round's quote to the usual checks", () => {
+      const fresh = {
+        x402Version: 2,
+        accepts: [{ ...required().accepts[0], amount: String(PRICE), extra: { feePayer, memo: expected.memo } }]
+      };
+      const verified = verifyPaymentRequirements(fresh, expected, reuse);
+      expect(verified.reuse).toBeUndefined();
+      expect(verified.amount).toBe(PRICE);
+    });
+
+    it.each<[string, Parameters<typeof required>[0], RegExp]>([
+      ["a tampered roundId", (body) => (body.extensions.reuse.roundId = "ab".repeat(32)), /extensions\.reuse\.roundId mismatch/],
+      [
+        "another tick's timestamp under the same roundId",
+        (body) => (body.extensions.reuse.timestamp = TIMESTAMP + ROUND_TICK_MS),
+        /extensions\.reuse\.roundId mismatch/
+      ],
+      [
+        "a timestamp and roundId of another round, under this round's memo",
+        (body) => {
+          body.extensions.reuse.timestamp = TIMESTAMP + ROUND_TICK_MS;
+          body.extensions.reuse.roundId = pullRoundId({ ...reuse, timestamp: TIMESTAMP + ROUND_TICK_MS });
+        },
+        /extra\.memo mismatch/
+      ],
+      ["a tampered memo", (body) => (body.accepts[0]!.extra = { feePayer, memo: "cd".repeat(32) }), /extra\.memo mismatch/],
+      ["a new round's memo", (body) => (body.accepts[0]!.extra = { feePayer, memo: expected.memo }), /extra\.memo mismatch/],
+      [
+        "another quorum's round",
+        (body) => (body.extensions.reuse.roundId = pullRoundId({ ...reuse, signaturesRequired: 3, timestamp: TIMESTAMP })),
+        /extensions\.reuse\.roundId mismatch/
+      ],
+      ["a roundId with 0x", (body) => (body.extensions.reuse.roundId = `0x${roundId}`), /malformed extensions\.reuse\.roundId/],
+      ["no timestamp", (body) => delete body.extensions.reuse.timestamp, /malformed extensions\.reuse\.timestamp/],
+      ["a timestamp in seconds as a string", (body) => (body.extensions.reuse.timestamp = "1750000005"), /malformed extensions\.reuse\.timestamp/],
+      ["a timestamp off the tick grid", (body) => (body.extensions.reuse.timestamp = TIMESTAMP + 1), /round grid/],
+      ["a malformed extension", (body) => ((body.extensions as { reuse: unknown }).reuse = "kept"), /malformed extensions\.reuse/],
+      ["another payTo", (body) => (body.accepts[0]!.payTo = randomAddress()), /payTo mismatch/],
+      ["another asset", (body) => (body.accepts[0]!.asset = randomAddress()), /asset mismatch/],
+      ["another network", (body) => (body.accepts[0]!.network = "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp"), /no "exact" payment on/],
+      ["the payer as fee payer", (body) => (body.accepts[0]!.extra = { feePayer: payer, memo: keptMemo }), /must sponsor the fee/],
+      ["a zero amount", (body) => (body.accepts[0]!.amount = "0"), /malformed amount for a kept round/],
+      ["a non-decimal amount", (body) => (body.accepts[0]!.amount = "0x2710"), /malformed amount for a kept round/]
+    ])("refuses %s", (_label, mutate, error) => {
+      expect(() => verifyPaymentRequirements(required(mutate), expected, reuse)).toThrow(error);
+    });
+
+    it("refuses a round older than the max age, by this host's clock", () => {
+      // 5 s old: within 10 s, and within 4 s plus the 1 s clock allowance only up to 5 s.
+      expect(() => verifyPaymentRequirements(required(), expected, { ...reuse, maxAgeMs: 4_000 })).not.toThrow();
+      expect(() => verifyPaymentRequirements(required(), expected, { ...reuse, maxAgeMs: 3_900 })).toThrow(
+        /signed 5000 ms ago by this host's clock, older than maxAgeMs 3900/
+      );
+      // The gateway's own ageMs is not believed.
+      expect(() =>
+        verifyPaymentRequirements(required((body) => (body.extensions.reuse.ageMs = 0)), expected, { ...reuse, nowMs: NOW + 60_000 })
+      ).toThrow(/older than maxAgeMs/);
+    });
+
+    it("refuses a round stamped in the future beyond the clock allowance", () => {
+      expect(() => verifyPaymentRequirements(required(), expected, { ...reuse, nowMs: TIMESTAMP - 900 })).not.toThrow();
+      expect(() => verifyPaymentRequirements(required(), expected, { ...reuse, nowMs: TIMESTAMP - 1_100 })).toThrow(/in the future/);
+    });
+
+    it("refuses a kept-round quote to a request that asked for a new round", () => {
+      expect(() => verifyPaymentRequirements(required(), expected)).toThrow(/asked for a new round \(no maxAgeMs\)/);
+      expect(() => verifyPaymentRequirements(required(), expected, { ...reuse, maxAgeMs: 0 })).toThrow(/asked for a new round/);
+    });
+  });
+
+  describe("executeX402Round", () => {
+    const reuseRound = { ...round, maxAgeMs: 30_000 };
+
+    it("pays the gateway's reuse price for a verified kept round and returns that round", async () => {
+      const env = await setup({ gateway: { kept: {} } });
+      const kept = env.kept!;
+
+      const { result, payment, reuse } = await executeX402Round(env.ctx, reuseRound);
+
+      expect(env.quotes).toHaveLength(1);
+      expect(env.quotes[0]).toMatchObject({ max_age_ms: 30_000 });
+      expect(env.payments).toHaveLength(1);
+      expect(env.payments[0]!.payload.accepted).toMatchObject({ amount: REUSE_PRICE, extra: { memo: kept.memo } });
+      const instructions = env.payments[0]!.tx.message.compiledInstructions;
+      expect(Buffer.from(instructions[instructions.length - 1]!.data).toString("utf8")).toBe(kept.memo);
+      expect(payment).toMatchObject({ amountAtomicUsdc: REUSE_PRICE, memo: kept.memo, transaction: SETTLEMENT_TX });
+      expect(reuse).toMatchObject({ roundId: kept.roundId, timestamp: kept.timestamp, maxAgeMs: 30_000 });
+      expect(result).toMatchObject({ sourceId, timestamp: kept.timestamp, registryVersion: 3, signaturesRequired: 2, fresh: false });
+      expect(result.ageMs).toBeGreaterThanOrEqual(5_000);
+      expect(x402SpentToday()).toBe(10_000n);
+    });
+
+    it("pays a new round at the protocol price when the gateway keeps nothing young enough", async () => {
+      const env = await setup();
+
+      const { result, payment, reuse } = await executeX402Round(env.ctx, reuseRound);
+
+      expect(env.quotes[0]).toMatchObject({ max_age_ms: 30_000 });
+      expect(payment).toMatchObject({ amountAtomicUsdc: String(PRICE), memo: env.memo });
+      expect(reuse).toBeUndefined();
+      expect(result.fresh).toBe(true);
+      expect(result).not.toHaveProperty("ageMs");
+    });
+
+    it("leaves a request without maxAgeMs unchanged", async () => {
+      const env = await setup({ gateway: { kept: {} } });
+
+      const { result, payment, reuse } = await executeX402Round(env.ctx, { ...round, maxAgeMs: 0 });
+
+      expect(env.quotes[0]).not.toHaveProperty("max_age_ms");
+      expect(payment).toMatchObject({ amountAtomicUsdc: String(PRICE), memo: env.memo });
+      expect(reuse).toBeUndefined();
+      expect(result.fresh).toBe(true);
+    });
+
+    it("never reuses a quote when a max age is set", async () => {
+      const env = await setup({ gateway: { kept: {} } });
+
+      await executeX402Round(env.ctx, reuseRound);
+      await executeX402Round(env.ctx, reuseRound);
+
+      expect(env.quotes).toHaveLength(2);
+    });
+
+    it.each<[string, KeptRoundOptions, RegExp]>([
+      ["a tampered roundId", { tamper: (body) => (body.extensions.reuse.roundId = "ab".repeat(32)) }, /extensions\.reuse\.roundId mismatch/],
+      ["a tampered timestamp", { tamper: (body) => (body.extensions.reuse.timestamp = Number(body.extensions.reuse.timestamp) + 100) }, /roundId mismatch/],
+      ["a tampered memo", { tamper: (body) => ((body.accepts[0]!.extra as Record<string, string>).memo = "cd".repeat(32)) }, /extra\.memo mismatch/],
+      ["a round older than maxAgeMs", { timestamp: Math.floor((Date.now() - 60_000) / ROUND_TICK_MS) * ROUND_TICK_MS }, /older than maxAgeMs 30000/],
+      ["a price over the per-round cap", { price: "1000001" }, /per-round price cap reached/],
+      ["another treasury", { tamper: (body) => (body.accepts[0]!.payTo = randomAddress()) }, /payTo mismatch/]
+    ])("refuses %s before signing", async (_label, kept, error) => {
+      const env = await setup({ gateway: { kept } });
+
+      await expect(executeX402Round(env.ctx, reuseRound)).rejects.toThrow(error);
+      expect(env.payments).toHaveLength(0);
+      expect(x402SpentToday()).toBe(0n);
+    });
+
+    it("refuses a reuse price over what is left of the daily cap", async () => {
+      const env = await setup({ gateway: { kept: {} }, caps: { maxSpendPerDayUsdcAtomic: 15_000n } });
+      recordX402Spend(10_000n);
+
+      await expect(executeX402Round(env.ctx, reuseRound)).rejects.toThrow(/daily spend cap reached/);
+      expect(env.payments).toHaveLength(0);
+    });
+
+    it("asks the gateway for a kept round even when a new round would be over the per-round cap", async () => {
+      const env = await setup({ gateway: { kept: {} }, caps: { maxPriceUsdcAtomic: 20_000n } });
+
+      const { reuse } = await executeX402Round(env.ctx, reuseRound);
+
+      expect(reuse?.roundId).toBe(env.kept!.roundId);
+      // Without a max age the over-cap round is refused before any gateway is asked.
+      await expect(executeX402Round(env.ctx, round)).rejects.toThrow(/per-round price cap reached/);
+      expect(env.quotes).toHaveLength(1);
+    });
+
+    it("refuses a kept-round quote to a request that asked for a new round", async () => {
+      const env = await setup({ gateway: { kept: { always: true } } });
+
+      await expect(executeX402Round(env.ctx, round)).rejects.toThrow(/asked for a new round \(no maxAgeMs\)/);
+      expect(env.payments).toHaveLength(0);
+      expect(x402SpentToday()).toBe(0n);
+    });
+
+    it.each<[string, NonNullable<KeptRoundOptions["served"]>]>([
+      ["another round's timestamp", { payload: { timestamp: Math.floor(Date.now() / ROUND_TICK_MS) * ROUND_TICK_MS } }],
+      ["another round ID", { top: { roundId: "ab".repeat(32) } }],
+      ["no round ID", { top: { roundId: undefined } }],
+      ["another quorum", { payload: { signaturesRequired: 3 } }],
+      ["another source", { payload: { sourceId: "ab".repeat(32) } }]
+    ])("reports the settled payment when the paid answer has %s", async (_label, served) => {
+      const env = await setup({ gateway: { kept: { served } } });
+
+      await expect(executeX402Round(env.ctx, reuseRound)).rejects.toThrow(
+        new RegExp(`settled x402 payment ${SETTLEMENT_TX} for kept round ${env.kept!.roundId}.*but returned another`)
+      );
+      expect(env.payments).toHaveLength(1);
+    });
+  });
+
+  describe("previewX402Round", () => {
+    it("reports the verified kept round and what a new round would cost", async () => {
+      const env = await setup({ gateway: { kept: {} } });
+
+      const preview = await previewX402Round(env.ctx, { ...round, maxAgeMs: 30_000 });
+
+      expect(preview).toMatchObject({
+        priceAtomicUsdc: REUSE_PRICE,
+        memo: env.kept!.memo,
+        reuse: { roundId: `0x${env.kept!.roundId}`, timestamp: env.kept!.timestamp, maxAgeMs: 30_000, freshRoundPriceAtomicUsdc: String(PRICE) }
+      });
+      expect(env.payments).toHaveLength(0);
+    });
+  });
+
+  describe("prepareX402Round and executePreparedX402Round", () => {
+    const keyless = (env: Env) => {
+      const { signer: _signer, ...ctx } = env.ctx;
+      return ctx;
+    };
+
+    it("prepares a kept round, then buys it once the payer has signed", async () => {
+      const env = await setup({ gateway: { kept: {} } });
+      const prepared = await prepareX402Round(keyless(env), { ...round, maxAgeMs: 30_000 }, env.payer);
+      expect(prepared.round).toMatchObject({ amountAtomicUsdc: REUSE_PRICE, memo: env.kept!.memo, reuse: { roundId: env.kept!.roundId } });
+
+      const paidRound = JSON.parse(JSON.stringify(prepared.round)) as X402PaidRound;
+      prepared.transaction.sign([env.payerKeypair]);
+      const { result, reuse } = await executePreparedX402Round(keyless(env), paidRound, prepared.transaction);
+
+      expect(reuse?.roundId).toBe(env.kept!.roundId);
+      expect(result).toMatchObject({ timestamp: env.kept!.timestamp, fresh: false });
+      expect(x402SpentToday()).toBe(10_000n);
+    });
+
+    it("sends nothing when the kept round has aged past maxAgeMs since it was prepared", async () => {
+      const env = await setup({ gateway: { kept: {} } });
+      const prepared = await prepareX402Round(keyless(env), { ...round, maxAgeMs: 6_000 }, env.payer);
+      prepared.transaction.sign([env.payerKeypair]);
+
+      vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 5_000 });
+      const failure = await executePreparedX402Round(keyless(env), prepared.round, prepared.transaction).catch((caught: unknown) => caught);
+
+      expect(failure).toMatchObject({ code: "payment_expired" });
+      expect((failure as Error).message).toMatch(/past maxAgeMs 6000; nothing was sent/);
+      expect(env.payments).toHaveLength(0);
+      expect(x402SpentToday()).toBe(0n);
+    });
+  });
+
+  describe("tools", () => {
+    const challengeKeys = loadChallengeKeys({ MOLPHA_HTTP_CHALLENGE_SECRET: "5a".repeat(32) })!;
+    const hosted = (env: Env) => {
+      const { signer: _signer, ...ctx } = env.ctx;
+      return { getContext: async () => ({ ...ctx, hosted: true }) as unknown as MolphaContext, hosted: { challengeKeys } };
+    };
+
+    it("execute_x402_round takes maxAgeMs and reports fresh, ageMs and the kept round", async () => {
+      const env = await setup({ gateway: { kept: {} } });
+      vi.mocked(getMolphaContext).mockResolvedValue(env.ctx as unknown as MolphaContext);
+
+      const preview = await callTool("execute_x402_round", { ...round, chains: ["evm"], maxAgeMs: 30_000, dryRun: true });
+      expect(preview).toMatchObject({ priceAtomicUsdc: REUSE_PRICE, reuse: { roundId: `0x${env.kept!.roundId}` } });
+
+      const live = await callTool("execute_x402_round", { ...round, chains: ["evm"], maxAgeMs: 30_000 });
+      expect(live).toMatchObject({
+        payment: "x402",
+        fresh: false,
+        attestation: { payload: { timestamp: env.kept!.timestamp, signaturesRequired: 2, registryVersion: 3 } },
+        paymentReceipt: { amountAtomicUsdc: REUSE_PRICE, memo: env.kept!.memo },
+        reuse: { roundId: `0x${env.kept!.roundId}`, timestamp: env.kept!.timestamp, maxAgeMs: 30_000 }
+      });
+      expect(live.ageMs).toBeGreaterThanOrEqual(5_000);
+    });
+
+    it("execute_x402_round without a signer passes maxAgeMs and shows the gateway's kept round, unverified", async () => {
+      const env = await setup({ gateway: { kept: {} } });
+      const { signer: _signer, ...ctx } = env.ctx;
+      vi.mocked(getMolphaContext).mockResolvedValue(ctx as unknown as MolphaContext);
+
+      const quote = await callTool("execute_x402_round", { ...round, chains: ["evm"], maxAgeMs: 30_000 });
+
+      expect(env.quotes[0]).toMatchObject({ max_age_ms: 30_000 });
+      expect(quote).toMatchObject({ quoteOnly: true, reuse: { roundId: `0x${env.kept!.roundId}`, timestamp: env.kept!.timestamp } });
+    });
+
+    it("hosted prepare_x402_round and execute_x402_round buy a kept round", async () => {
+      const env = await setup({ gateway: { kept: {} }, caps: { dailyCapsEnabled: false } });
+
+      const prepared = await callTool("prepare_x402_round", { ...round, chains: ["evm"], payer: env.payer, maxAgeMs: 30_000 }, hosted(env));
+      expect(prepared).toMatchObject({
+        summary: { amountAtomicUsdc: REUSE_PRICE, memo: env.kept!.memo, reuse: { roundId: `0x${env.kept!.roundId}`, maxAgeMs: 30_000 } }
+      });
+
+      const tx = VersionedTransaction.deserialize(Buffer.from(String(prepared.unsignedTransaction), "base64"));
+      tx.sign([env.payerKeypair]);
+      const live = await callTool(
+        "execute_x402_round",
+        { challenge: prepared.challenge, signedTransaction: Buffer.from(tx.serialize()).toString("base64") },
+        hosted(env)
+      );
+      expect(live).toMatchObject({ fresh: false, reuse: { roundId: `0x${env.kept!.roundId}` }, paymentReceipt: { amountAtomicUsdc: REUSE_PRICE } });
+    });
+
+    it("execute_data_round refuses maxAgeMs on the subscription path", async () => {
+      const env = await setup();
+      vi.mocked(getMolphaContext).mockResolvedValue(env.ctx as unknown as MolphaContext);
+
+      const error = await callToolError("execute_data_round", { source, chains: ["evm"], maxAgeMs: 30_000 });
+
+      expect(error.message).toMatch(/only supported with payment: "x402"/);
+      expect(env.quotes).toHaveLength(0);
+    });
+
+    it("execute_data_round passes maxAgeMs to an x402 round", async () => {
+      const env = await setup({ gateway: { kept: {} } });
+      env.ctx.config = { ...env.ctx.config, dataUrl: "http://data.test" };
+      vi.mocked(getMolphaContext).mockResolvedValue(env.ctx as unknown as MolphaContext);
+      const gateway = env.fetch.getMockImplementation()!;
+      // Molpha Data derives a raw source back unchanged; the round itself goes to the fake gateway.
+      env.fetch.mockImplementation(async (url: string | URL, init?: RequestInit) =>
+        String(url) === "http://data.test/derive"
+          ? jsonResponse(200, { source: JSON.parse(feedSource.canonical), sourceId: `0x${sourceId}` })
+          : gateway(url, init)
+      );
+
+      const out = await callTool("execute_data_round", { source, payment: "x402", signaturesRequired: 2, chains: ["evm"], maxAgeMs: 30_000 });
+
+      expect(env.quotes[0]).toMatchObject({ max_age_ms: 30_000 });
+      expect(out).toMatchObject({ round: { fresh: false, reuse: { roundId: `0x${env.kept!.roundId}` } } });
+    });
   });
 });
