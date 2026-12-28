@@ -3,7 +3,7 @@ import { z } from "zod";
 import { openChallenge, requireChallengeKeys } from "../../challenge.js";
 import { getMolphaContext, type ToolDependencies } from "../../clients.js";
 import { toolHandler } from "../../mcp.js";
-import { executePreparedX402Round } from "../../x402.js";
+import { executePreparedX402Round, reuseSummary } from "../../x402.js";
 import { x402PaymentReceipt } from "../outputs.js";
 import { buildRoundResult, roundOutputShape } from "../round.js";
 import { type ToolServer } from "../types.js";
@@ -19,7 +19,11 @@ const inputSchema = {
 
 const outputSchema = z.object({
   ...roundOutputShape("x402"),
-  paymentReceipt: x402PaymentReceipt().optional().describe("The USDC payment the round settled.")
+  paymentReceipt: x402PaymentReceipt().optional().describe("The USDC payment the round settled."),
+  reuse: z
+    .object({ roundId: z.string(), timestamp: z.number().int(), ageMs: z.number().int(), maxAgeMs: z.number().int() })
+    .optional()
+    .describe("Set when the payment bought a round the gateway signed earlier (prepared with maxAgeMs): the round, as checked at prepare time.")
 });
 
 export function registerExecutePreparedX402RoundTool(server: ToolServer, dependencies: ToolDependencies = {}): void {
@@ -28,7 +32,7 @@ export function registerExecutePreparedX402RoundTool(server: ToolServer, depende
     {
       title: "Execute a prepared x402-paid Molpha round",
       description:
-        "Step 2 of a pay-per-request round: sends the payment prepare_x402_round built, once the payer's own wallet has signed it, and returns the self-contained signed attestation PLUS prebuilt verifier arguments for each chain requested at prepare time, and the payment receipt. The signed transaction is accepted only if it is byte-for-byte the prepared one carrying the payer's valid signature; anything else is refused before any payment is sent. This call pays: the USDC transfer settles when the round completes. A prepared payment buys one round — calling again with the same challenge is refused by the gateway, also when that round failed after the gateway dispatched it (for example because too few nodes accepted it), so prepare a new one for another round. `payment_expired` means the challenge or its blockhash lapsed (about a minute): call prepare_x402_round again. The signed payload is the trust anchor — do not consume `value` alone.",
+        "Step 2 of a pay-per-request round: sends the payment prepare_x402_round built, once the payer's own wallet has signed it, and returns the self-contained signed attestation PLUS prebuilt verifier arguments for each chain requested at prepare time, and the payment receipt. The signed transaction is accepted only if it is byte-for-byte the prepared one carrying the payer's valid signature; anything else is refused before any payment is sent. This call pays: the USDC transfer settles when the round completes. A prepared payment buys one round — calling again with the same challenge is refused by the gateway, also when that round failed after the gateway dispatched it (for example because too few nodes accepted it), so prepare a new one for another round. `payment_expired` means the challenge or its blockhash lapsed (about a minute), or a kept round prepared with `maxAgeMs` has aged past it: call prepare_x402_round again. A kept round comes back with `fresh: false`, `ageMs` and `reuse`, and is refused unless it is the round prepare named. The signed payload is the trust anchor — do not consume `value` alone.",
       inputSchema,
       outputSchema,
       // Irreversibly transfers USDC.
@@ -45,10 +49,11 @@ export function registerExecutePreparedX402RoundTool(server: ToolServer, depende
         throw Object.assign(new Error("the prepared payment's blockhash has expired; prepare it again"), { code: "payment_expired" });
       }
 
-      const { result, payment } = await executePreparedX402Round(context, round, signed);
+      const { result, payment, reuse } = await executePreparedX402Round(context, round, signed);
       return {
         ...(await buildRoundResult(result, chains, context.config, "x402", false, context, maxAge)),
-        paymentReceipt: payment
+        paymentReceipt: payment,
+        ...(reuse ? { reuse: reuseSummary(reuse) } : {})
       };
     })
   );

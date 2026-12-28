@@ -80,6 +80,13 @@ lending rates and health factors) do not write a source by hand: a template buil
 | `get_aave_reserve`, `get_aave_totals`, `get_aave_health_factor`, `get_aave_liquidation_distance` | Aave v3 and Spark rates, totals and utilization, health, distance to liquidation |
 | `get_morpho_market`, `get_morpho_health_factor` | Morpho Blue totals and utilization, health |
 | `compare_oracles`, `reconcile_supply`, `get_chain_head`, `get_storage_slot` | Chainlink or Pyth deviation, bridged supply against its lockbox, pinned block, a storage slot |
+| `get_ekubo_price`, `get_pool_twap_deviation`, `get_lst_market_deviation`, `get_stablecoin_depeg`, `get_oracle_staleness` | Ekubo spot price (Starknet), pool spot against its TWAP, LST market price against its rate, stablecoin peg deviation, feed age |
+| `get_aave4_hub`, `get_aave4_spoke`, `get_aave4_health_factor`, `get_compound_market`, `get_euler_vault`, `get_fluid_token` | Aave v4 Hub and Spoke totals and rates, Aave v4 health, Compound v3, Euler v2 and Fluid totals and rates |
+| `get_kamino_reserve`, `get_marginfi_bank`, `get_vesu_market` | Kamino and marginfi (Solana) and Vesu (Starknet) totals and rates |
+| `get_gmx_funding`, `get_gmx_open_interest`, `get_hyperliquid_price`, `get_hyperliquid_funding`, `get_hyperliquid_open_interest`, `get_hyperliquid_position_health` | GMX v2 and Hyperliquid perps: price, funding, open interest, a position's health |
+| `get_token_controls`, `get_sky_savings_rate` | an EVM token's pause flag, owner and EIP-1967 implementation and admin; the Sky savings rate |
+| `get_reference_rate`, `get_fomc_target`, `get_fx_reference_rate`, `get_treasury_par_yield`, `get_treasury_avg_rate`, `get_treasury_debt` | overnight reference rates, FOMC target range, central bank FX rates, Treasury par yields, average rate and public debt |
+| `get_bls_series`, `get_bea_series`, `get_eia_series`, `get_lei_status`, `get_drand_randomness` | BLS, BEA and EIA series values, an LEI's status, drand randomness |
 
 A snapshot's `payload` is what is signed (as keccak256); its `fields` are the service's decoding, not signed.
 Prices name their quote token: there is no USD.
