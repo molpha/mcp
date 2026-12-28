@@ -60,7 +60,8 @@ export const verifierArgs = () =>
             signature: z.object({
               signature: z.string().describe("bytes32 Schnorr scalar s, 0x hex."),
               commitment: z.string().describe("address of the nonce point R."),
-              signersBitmap: z.string().describe("uint256, decimal string.")
+              nodeBitmap: z.string().describe("uint64, decimal string."),
+              providerKeyId: z.number().int().describe("uint32: the provider key that co-signed, 0 for none.")
             })
           }),
           maxAge: z
@@ -81,15 +82,13 @@ export const verifierArgs = () =>
               source_id: z.string().describe("u256, decimal string."),
               registry_version: z.number().int(),
               signatures_required: z.number().int(),
-              // `timestamp` (unix milliseconds) in the current SDK; `canonical_timestamp` in the one this server
-              // was first built against. Either is accepted.
-              timestamp: z.number().int().optional(),
-              canonical_timestamp: z.number().int().optional()
+              timestamp: z.number().int().describe("u64, unix milliseconds.")
             }),
             signature: z.object({
               signature: z.string().describe("u256, decimal string."),
               commitment: z.string().describe("Felt, decimal string."),
-              signers_bitmap: z.string().describe("u256, decimal string.")
+              node_bitmap: z.string().describe("u64, decimal string."),
+              provider_key_id: z.number().int().describe("u32: the provider key that co-signed, 0 for none.")
             })
           }),
           maxAge: z
@@ -125,7 +124,8 @@ export const feedAccount = () =>
         .optional()
         .describe("Unix MILLISECONDS of the stored attestation (u64, decimal string). Divide by 1000 for seconds."),
       signaturesRequired: z.number().int(),
-      signersBitmap: z.string().describe("0x-prefixed hex."),
+      signersBitmap: z.string().describe("8-byte bitmap of the nodes that signed, 0x-prefixed hex."),
+      providerKeyId: z.number().int().describe("Number of the provider key that co-signed, 0 for none."),
       registryVersion: z.number().int(),
       bump: z.number().int().optional()
     })

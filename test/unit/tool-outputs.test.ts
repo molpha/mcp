@@ -30,7 +30,7 @@ const flatResult = {
   timestamp: 1714300000,
   registryVersion: 7,
   signaturesRequired: 1,
-  signersBitmap: "4",
+  signersBitmap: "4", providerKeyId: 0,
   s: "3".repeat(64),
   commitmentAddr: "4".repeat(40),
   fresh: true
@@ -45,7 +45,7 @@ const sdkAttestation = {
     signaturesRequired: flatResult.signaturesRequired,
     timestamp: flatResult.timestamp
   },
-  signature: { s: flatResult.s, commitmentAddr: flatResult.commitmentAddr, signersBitmap: flatResult.signersBitmap },
+  signature: { s: flatResult.s, commitmentAddr: flatResult.commitmentAddr, nodeBitmap: flatResult.signersBitmap, providerKeyId: 0 },
   value: flatResult.value,
   fresh: true
 };
@@ -57,14 +57,15 @@ const feedAccount = {
   valueKind: { value: {} },
   timestamp: new BN(1714300000),
   signaturesRequired: 1,
-  signersBitmap: [...Array(31).fill(0), 4],
+  nodeBitmap: new BN(4),
+  providerKeyId: 0,
   registryVersion: 7,
   bump: 254
 };
 
 function fakeContext() {
   const solana = {
-    getRegistryVersion: vi.fn(async () => 7),
+    readRegistry: vi.fn(async () => ({ version: 7, minSignatures: 3 })),
     readFeed: vi.fn(async (): Promise<unknown> => feedAccount),
     readSubscription: vi.fn(async () => ({
       owner: new PublicKey(signer),
@@ -100,6 +101,7 @@ describe("get_capabilities", () => {
 
     expect(await callTool("get_capabilities", { includeAbi: true })).toMatchObject({
       registryVersion: 7,
+      minSignatures: 3,
       nodeCount: 1,
       runLevel: "live",
       payment: { subscription: "execute_subscription_round", x402: "execute_x402_round", signing: "server" }
@@ -202,7 +204,8 @@ describe("execute_subscription_round", () => {
       dryRun: true,
       action: "execute_subscription_round",
       payment: "subscription",
-      signaturesRequired: 1
+      // The default is the registries' minimum: a lower one would always be refused.
+      signaturesRequired: 3
     });
     expect(gateway.requestSignedData).not.toHaveBeenCalled();
   });
@@ -217,7 +220,7 @@ describe("execute_subscription_round", () => {
       value: "66285",
       attestation: {
         payload: { sourceId: `0x${flatResult.sourceId}`, value: `0x${flatResult.valuePacked}` },
-        signature: { signersBitmap: `0x${"0".repeat(63)}4` }
+        signature: { signersBitmap: `0x${"0".repeat(15)}4`, providerKeyId: 0 }
       },
       // No maxAge given: the round's verifier args carry the default freshness window, not 0 (no check).
       verifierArgs: { evm: { args: { maxAge: "3600" } }, starknet: { args: { maxAge: 3600 } } },
@@ -232,7 +235,7 @@ describe("execute_subscription_round", () => {
           sourceId: `0x${flatResult.sourceId}`,
           timestamp: flatResult.timestamp
         }),
-        signature: expect.objectContaining({ s: `0x${flatResult.s}`, signersBitmap: expect.stringMatching(/^0x0*4$/) })
+        signature: expect.objectContaining({ s: `0x${flatResult.s}`, nodeBitmap: `0x${"0".repeat(15)}4`, providerKeyId: 0 })
       })
     );
   });
@@ -306,7 +309,7 @@ describe("a round's output, passed on verbatim", () => {
     const { payload, signature } = round.attestation as { payload: Record<string, unknown>; signature: Record<string, unknown> };
 
     expect(Object.keys(payload).sort()).toEqual(["registryVersion", "signaturesRequired", "sourceId", "timestamp", "value"]);
-    expect(Object.keys(signature).sort()).toEqual(["commitment", "signature", "signersBitmap"]);
+    expect(Object.keys(signature).sort()).toEqual(["commitment", "providerKeyId", "signature", "signersBitmap"]);
     expect(round.dataUpdate).toBeUndefined();
     expect(round.signature).toBeUndefined();
 

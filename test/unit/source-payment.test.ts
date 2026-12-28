@@ -61,7 +61,7 @@ const needsPaymentIdentifierSdk = SDK_CARRIES_PAYMENT_IDENTIFIER ? "" : " (SKIPP
 
 const attestation = {
   payload: { value: "2".repeat(64), sourceId: "1".repeat(64), registryVersion: 5, signaturesRequired: 3, timestamp: 1_791_381_703_000 },
-  signature: { s: "3".repeat(64), commitmentAddr: "4".repeat(40), signersBitmap: "7" },
+  signature: { s: "3".repeat(64), commitmentAddr: "4".repeat(40), signersBitmap: "7", providerKeyId: 0 },
   value: "83129.67",
   fresh: true
 };
@@ -167,6 +167,16 @@ describe("quote_source_payment", () => {
       },
       policy: { enabled: true, networkAllowed: true, wouldPay: true, reasons: [] }
     });
+  });
+
+  it("counts live nodes, not slots, when a removed node left its slot empty", async () => {
+    const { solana } = fakeContext();
+    solana.getRegistrySelectionConfig.mockResolvedValue({ registryVersion: 5, redundancyBuffer: 1, nodeCount: 5, liveSlots: [0, 2, 4] } as never);
+    stubSource(() => source402());
+
+    const out = await callTool("quote_source_payment", { source, signaturesRequired: 3 });
+
+    expect(out).toMatchObject({ quote: { eligibleSetSize: 3, worstCaseUsdc: "0.03" } });
   });
 
   it.skipIf(!SDK_CARRIES_PAYMENT_IDENTIFIER)(`says when the source requires a payment identifier${needsPaymentIdentifierSdk}`, async () => {

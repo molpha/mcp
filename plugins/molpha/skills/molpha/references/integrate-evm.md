@@ -5,9 +5,9 @@ Sources: the `molpha-core-contracts` repository (`IVerifier.sol`, `VerifyCodes.s
 ## Read this first: what is and is not deployed
 
 - The current interface is `verify(Attestation calldata attestation, uint64 maxAge) returns (bool success, uint8 code)`. It exists in source on those branches.
-- **No deployment of that interface is recorded.** The source's deployment file is marked provisional ("No deployment exists for the verify(Attestation,uint64) interface yet"), the consumer library's address constant is the zero address, and the previously deployed address is listed there as deprecated, for an older interface (`verify(DataUpdate, SchnorrSignature, ...)`).
-- The SDK's dev build falls back to that older address and flags it provisional. So the address returned by `get_capabilities` or `build_verifier_calldata` may not speak this interface.
-- Before you build on an address, check it: read the contract on an explorer, or `eth_call` `getRegistryVersion()` and then `verify` with a known attestation, and confirm the selector exists (`0x67e2907b` for the current `verify`). Tell the user plainly if you could not.
+- **No deployment that accepts today's attestations is recorded.** The attestation format changed: the signers bitmap went from 32 bytes to a 64-bit `nodeBitmap`, and `providerKeyId` was added. Verifiers deployed before that take another struct and check another signed message, so they reject every attestation the network signs now.
+- Until new verifiers are deployed, the SDK falls back to those older addresses and flags them provisional. So the address returned by `get_capabilities` or `build_verifier_calldata` may not speak this interface.
+- Before you build on an address, check it: read the contract on an explorer, or `eth_call` `getRegistryVersion()` and then `verify` with a known attestation, and confirm the selector exists (`0x4b0c99d6` for the current `verify`; `0x67e2907b` is the previous format). Tell the user plainly if you could not.
 - The consumer library ships as a release candidate (`1.0.0-rc.N`); its own guide says that stays so until the audited build is deployed.
 
 ## The call
@@ -23,7 +23,8 @@ struct AttestationPayload {
 struct SchnorrSignature {
     bytes32 signature;        // scalar s
     address commitment;       // address of the commitment point R
-    uint256 signersBitmap;
+    uint64  nodeBitmap;       // bit i: node slot i of the registry version signed
+    uint32  providerKeyId;    // the provider key that co-signed, 0 for none
 }
 struct Attestation { AttestationPayload payload; SchnorrSignature signature; }
 
@@ -34,6 +35,8 @@ function verify(Attestation calldata attestation, uint64 maxAge)
 - `verify` is `view` and **never reverts on the verification path**: every rejection is `(false, code)`. Always read `success`; a call that does not revert is not a pass.
 - `maxAge` is seconds, compared against `timestamp / 1000` and `block.timestamp`. `0` disables the freshness check. It is not a neutral default: a stateless verifier accepts a correctly signed attestation forever.
 - `timestamp` is milliseconds. Do the division yourself in any code that compares it.
+- `nodeBitmap` and `providerKeyId` are part of the signed message. A named provider key counts toward `signaturesRequired` like one node, so a quorum of 3 can be two nodes and the source's provider.
+- The gateway and the MCP call the bitmap `signersBitmap` (8-byte hex) in the attestation JSON. The SDK's builder maps it to `nodeBitmap`.
 
 ### Result codes
 
@@ -44,7 +47,7 @@ function verify(Attestation calldata attestation, uint64 maxAge)
 | 3 | `MALFORMED` | Structurally invalid input, or dated in the future when `maxAge != 0` |
 | 4 | `NOT_YET_ACTIVE` | `timestamp` predates the registry version's activation |
 | 5 | `VERSION_EXPIRED` | Version superseded more than the grace window earlier |
-| 7 | `BAD_QUORUM` | Signers are not within the round's derived selection group |
+| 7 | `BAD_QUORUM` | Too few signers, or a signer that is not a live node of the registry version. Which nodes were selected for the round is not checked |
 | 8 | `BAD_AGGREGATE` | The signers' aggregate key is the point at infinity |
 | 9 | `BAD_SIGNATURE` | The aggregate Schnorr signature does not verify |
 | 10 | `STALE` | Older than `maxAge` |

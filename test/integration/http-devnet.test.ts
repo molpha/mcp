@@ -26,7 +26,7 @@ it.runIf(process.env.MOLPHA_HTTP_DEVNET_TEST === "true")("hosted devnet discover
     if (payer) {
       const sourceText = process.env.MOLPHA_HTTP_TEST_SOURCE;
       if (!sourceText) throw new Error("Set MOLPHA_HTTP_TEST_SOURCE to a deterministic public source document (JSON).");
-      const signaturesRequired = Number(process.env.MOLPHA_HTTP_TEST_QUORUM ?? 2);
+      const signaturesRequired = Number(process.env.MOLPHA_HTTP_TEST_QUORUM ?? 3);
       expect(typeof (await call("get_x402_status", { signaturesRequired, payer })).payer === "string").toBe(true);
       // Needs MOLPHA_HTTP_CHALLENGE_SECRET. Verifies the gateway's live 402 against chain and stops
       // at the unsigned transaction: nothing is signed, paid or broadcast.

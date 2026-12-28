@@ -12,7 +12,7 @@ import { settle } from "../errors.js";
 import { prepareSignedResult, submitSignedResult } from "../submit.js";
 import { DEFAULT_VERIFIER_MAX_AGE_SECONDS, buildVerifierArgsForChains, type ChainTarget } from "../verifiers.js";
 import { submitFailure, submitOutcome, verifierArgs } from "./outputs.js";
-import { signaturesRequiredSchema, sourceIdSchema, sourceSchema } from "./schemas.js";
+import { DEFAULT_SIGNATURES, signaturesRequiredSchema, sourceIdSchema, sourceSchema } from "./schemas.js";
 
 export type RoundPayment = "subscription" | "x402";
 
@@ -41,7 +41,9 @@ export function roundOutputShape<P extends RoundPayment>(payment: P) {
 
 export const roundInputSchema = {
   source: sourceSchema,
-  signaturesRequired: signaturesRequiredSchema.default(1),
+  signaturesRequired: signaturesRequiredSchema
+    .default(DEFAULT_SIGNATURES)
+    .describe(`The quorum. Each registry version sets a minimum (get_capabilities: minSignatures), and a lower one is refused. Default ${DEFAULT_SIGNATURES}.`),
   sourceId: sourceIdSchema
     .optional()
     .describe("Optional guard: the round is refused unless source derives to this sourceId."),
@@ -116,9 +118,8 @@ export async function buildRoundResult(
   context?: RequestContext,
   maxAge?: number
 ): Promise<Record<string, unknown>> {
-  // Canonicalize once: the gateway emits minimal hex (a one-signer bitmap comes
-  // back as "4"), which both the verifier-arg builders and submit_attestation
-  // reject at their fixed widths.
+  // Canonicalize once: the verifier-arg builders and submit_attestation reject
+  // hex that is not exactly its field's width.
   const normalized = normalizeSignedResult(result);
   const artifact = toAttestationArtifact(normalized);
 

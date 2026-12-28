@@ -3,7 +3,7 @@ import { getMolphaContext, type ToolDependencies } from "../clients.js";
 import { toolHandler } from "../mcp.js";
 import { describeQuote, eligibleSetSizeFor, evaluatePolicy, probeSourceTerms } from "../source-payment.js";
 import { parseSource, singleHttpInput } from "../source.js";
-import { signaturesRequiredSchema, sourceSchema } from "./schemas.js";
+import { DEFAULT_SIGNATURES, signaturesRequiredSchema, sourceSchema } from "./schemas.js";
 import { type ToolServer } from "./types.js";
 
 export const sourceQuoteSchema = z.object({
@@ -50,7 +50,7 @@ export function registerQuoteSourcePaymentTool(server: ToolServer, dependencies:
         "Before paying for a round, read what it would cost. Makes ONE unpaid request to the source (a price fetch, not a data fetch) and returns the source's own price, network and payee, how many nodes will fetch (and so be paid for), the WORST CASE total (price per fetch x those nodes), and whether this server is configured to pay it: its payer, allowed networks and spend caps. A payment names no host, so the source must have exactly one http input (a source with none or several is refused); that input's URL, method, headers and body are what is probed. Use it with a provider's x402 feed from get_provider, then pass sourcePayment.maxSpendUsdc to execute_subscription_round to authorize paying. Returns `paywalled: false` for a source that is free. Signs and spends nothing.",
       inputSchema: {
         source: sourceSchema,
-        signaturesRequired: signaturesRequiredSchema.default(3).describe("The quorum you will request: it sets how many nodes may fetch. Provider feeds need at least 3.")
+        signaturesRequired: signaturesRequiredSchema.default(DEFAULT_SIGNATURES).describe("The quorum you will request: it sets how many nodes may fetch. Provider feeds need at least 3.")
       },
       outputSchema,
       annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true }

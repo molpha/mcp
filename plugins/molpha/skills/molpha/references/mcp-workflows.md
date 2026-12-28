@@ -33,7 +33,7 @@ Nothing here signs or spends.
 4. Only if the user agrees and `runLevel` is `live`, call it again without `dryRun`. Under `dry-run` the server will not go live; tell the user instead of retrying.
 5. Keep the whole result. It carries the signed attestation and prebuilt verifier arguments for each chain you asked for (`chains`). For a `keccak256` output it also carries `valuePreimage`, the only copy of the bytes the signed hash covers: keep it with the attestation.
 
-Quorum: `signaturesRequired` must be at least the protocol minimum. Tolerance-mode sources (`aggregation` set, output `int256`) need at least 3.
+Quorum: `signaturesRequired` defaults to 3 and must be at least the registry version's minimum (`minSignatures` in `get_capabilities`). Tolerance-mode sources (`aggregation` set, output `int256`) need at least 3.
 
 ## Settle on Solana
 

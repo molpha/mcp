@@ -4,8 +4,8 @@ Sources: the `molpha-starknet` repository (`verifier/src/interface.cairo`, `veri
 
 ## Read this first: what is and is not known
 
-- The interface below is what the source implements. The recorded Starknet Sepolia deployment is dated **2026-07-19**, before the latest interface and timestamp change. **Whether the deployed class matches this interface is not known from the source.**
-- Before you build on a verifier address, confirm it: call `verify` with a known attestation through `starknet_call` and see whether the entrypoint and the 13-felt calldata are accepted. If you cannot confirm, say so.
+- The interface below is the one today's attestations need and the SDK encodes. **No deployment that accepts it is recorded.** The attestation format changed: `signers_bitmap: u256` became `node_bitmap: u64` and `provider_key_id: u32`, with a new signed message. Verifiers deployed before that reject every attestation the network signs now.
+- Before you build on a verifier address, confirm it: call `verify` with a known attestation through `starknet_call` and require `(true, 0)`. Accepted calldata proves nothing: both formats are 13 felts, so an old verifier decodes the new arguments and then rejects them. If you cannot confirm, say so.
 - There is **no Cairo consumer example** for this interface. Nothing below the interface section has been compiled.
 
 ## The call
@@ -24,7 +24,8 @@ pub struct AttestationPayload {
 pub struct SchnorrSignature {
     pub signature: u256,
     pub commitment: felt252,       // the 20-byte commitment address as a felt
-    pub signers_bitmap: u256,
+    pub node_bitmap: u64,          // bit i: node slot i of the registry version signed
+    pub provider_key_id: u32,      // the provider key that co-signed, 0 for none
 }
 
 #[derive(Drop, Serde, Copy)]
@@ -37,6 +38,7 @@ Field order is load-bearing: it is the order of the signed message and the same 
 
 - `verify` is a **total function**: it never panics for any well-formed calldata. Every rejection is `(false, code)`. Calldata that does not decode (an out-of-range integer) fails at `Serde` and reverts instead of returning a code.
 - `max_age` is seconds. `0` disables freshness, which is not a neutral default: a stateless verifier accepts a correctly signed attestation forever.
+- `node_bitmap` and `provider_key_id` are part of the signed message. A named provider key counts toward `signatures_required` like one node.
 - `timestamp` is milliseconds. The verifier compares `timestamp / 1000` against the block timestamp.
 
 ### Result codes
@@ -50,7 +52,7 @@ The codes are shared with the EVM and Solana verifiers and are append-only.
 | 3 | `MALFORMED` | Structurally invalid input, or dated in the future when `max_age != 0` |
 | 4 | `NOT_YET_ACTIVE` | `timestamp` predates the registry version's activation |
 | 5 | `VERSION_EXPIRED` | Version superseded more than the grace window earlier |
-| 7 | `BAD_QUORUM` | Signers are not within the round's derived selection group |
+| 7 | `BAD_QUORUM` | Too few signers, or a signer that is not a live node of the registry version. Which nodes were selected for the round is not checked |
 | 8 | `BAD_AGGREGATE` | The signers' aggregate key is the point at infinity |
 | 9 | `BAD_SIGNATURE` | The aggregate Schnorr signature does not verify |
 | 10 | `STALE` | Older than `max_age` |

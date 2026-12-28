@@ -84,7 +84,7 @@ const flatResult = {
   timestamp: 1714300000,
   registryVersion: 7,
   signaturesRequired: 1,
-  signersBitmap: "4",
+  signersBitmap: "4", providerKeyId: 0,
   s: `0x${"3".repeat(64)}`,
   commitmentAddr: `0x${"4".repeat(40)}`,
   fresh: true
@@ -351,7 +351,7 @@ describe("build_verifier_calldata", () => {
                 registryVersion: 7,
                 signaturesRequired: 1
               },
-              signature: { signersBitmap: "4" }
+              signature: { nodeBitmap: "4", providerKeyId: 0 }
             },
             // No maxAge given: the args fail closed with the default window, not 0 (no freshness check).
             maxAge: String(DEFAULT_VERIFIER_MAX_AGE_SECONDS)

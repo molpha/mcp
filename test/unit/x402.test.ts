@@ -69,6 +69,11 @@ const REUSE_PRICE = "10000";
 const randomAddress = (): Address => address(Keypair.generate().publicKey.toBase58());
 const b64 = (value: unknown): string => Buffer.from(JSON.stringify(value)).toString("base64");
 
+/** Registry version 3 as the SDK's `readRegistry` gives it: three live nodes and an empty slot. */
+const registryView = (over: Record<string, unknown> = {}) => ({
+  version: 3, nodeCount: 4, redundancyBuffer: 1, minSignatures: 2, nodes: [{ memberId: 1 }, null, { memberId: 2 }, { memberId: 3 }], ...over
+});
+
 function jsonResponse(status: number, body: unknown, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
 }
@@ -212,7 +217,9 @@ async function setup(
       withdrawal_cooldown_slots: new BN(1),
       x402_round_base: new BN(50_000),
       reward_liability: new BN(0),
-      min_signers: 2,
+      // Another value than the registry version's: this one is only for the next version.
+      min_signers: 9,
+      redundancy_buffer: 9,
       epoch_len_seconds: new BN(3600),
       ticket_grace_seconds: new BN(600),
       target_tickets_per_epoch: 2000,
@@ -365,7 +372,7 @@ async function setup(
                 timestamp: kept.timestamp,
                 ...gw.kept?.served?.payload
               },
-              signature: { signature: "11".repeat(32), commitment: "22".repeat(20), signersBitmap: "3" }
+              signature: { signature: "11".repeat(32), commitment: "22".repeat(20), signersBitmap: "3", providerKeyId: 0 }
             },
             value: "42",
             fresh: false,
@@ -395,7 +402,7 @@ async function setup(
               timestamp: Math.floor(Date.now() / ROUND_TICK_MS) * ROUND_TICK_MS,
               ...gw.data
             },
-            signature: { signature: "11".repeat(32), commitment: "22".repeat(20), signersBitmap: "3" }
+            signature: { signature: "11".repeat(32), commitment: "22".repeat(20), signersBitmap: "3", providerKeyId: 0 }
           },
           value: "42",
           fresh: true,
@@ -423,7 +430,7 @@ async function setup(
     config,
     connection: connection as unknown as X402SignerContext["connection"],
     signer,
-    solana: { getRegistrySelectionConfig: vi.fn(async () => ({ registryVersion: 3, redundancyBuffer: 1, nodeCount: 3 })) },
+    solana: { readRegistry: vi.fn(async () => registryView()) },
     gateway: { fetchGatewayInfo: vi.fn(async () => ({ gatewayAuthority: authority })) }
   };
 
@@ -690,10 +697,18 @@ describe("executeX402Round", () => {
     expect(env.payments).toHaveLength(0);
   });
 
-  it("refuses a quorum below the protocol min_signers before contacting any gateway", async () => {
+  it("refuses a quorum below the registry version's minimum before contacting any gateway", async () => {
     const env = await setup();
 
-    await expect(executeX402Round(env.ctx, { source, signaturesRequired: 1 })).rejects.toThrow(/min_signers 2/);
+    await expect(executeX402Round(env.ctx, { source, signaturesRequired: 1 })).rejects.toThrow(/below the minimum of 2 for registry version 3/);
+    expect(env.fetch).not.toHaveBeenCalled();
+  });
+
+  it("counts live nodes, not slots, when it refuses a quorum that is too high", async () => {
+    const env = await setup();
+
+    // Four slots, one of them empty.
+    await expect(executeX402Round(env.ctx, { source, signaturesRequired: 4 })).rejects.toThrow(/exceeds the 3 nodes of registry version 3/);
     expect(env.fetch).not.toHaveBeenCalled();
   });
 
@@ -734,7 +749,7 @@ describe("executeX402Round", () => {
     expect(env.payments[0]!.tx.message.recentBlockhash).not.toBe(env.payments[1]!.tx.message.recentBlockhash);
     expect(x402SpentToday()).toBe(2n * PRICE);
     // The registry and ProtocolConfig were read once; the payer's accounts and a blockhash every round.
-    expect(env.ctx.solana.getRegistrySelectionConfig).toHaveBeenCalledTimes(1);
+    expect(env.ctx.solana.readRegistry).toHaveBeenCalledTimes(1);
     expect(env.connection.getAccountInfo).toHaveBeenCalledTimes(1);
     expect(env.connection.getMultipleAccountsInfo).toHaveBeenCalledTimes(2);
     expect(env.connection.getLatestBlockhash).toHaveBeenCalledTimes(2);
@@ -747,7 +762,7 @@ describe("executeX402Round", () => {
     await executeX402Round(env.ctx, round);
     vi.setSystemTime(Date.now() + 31_000);
     await executeX402Round(env.ctx, round);
-    expect(env.ctx.solana.getRegistrySelectionConfig).toHaveBeenCalledTimes(2);
+    expect(env.ctx.solana.readRegistry).toHaveBeenCalledTimes(2);
     expect(env.quotes).toHaveLength(1);
     vi.setSystemTime(Date.now() + 5 * 60_000);
     await executeX402Round(env.ctx, round);
@@ -762,12 +777,12 @@ describe("executeX402Round", () => {
 
     // The registry's redundancy buffer grows, so the protocol price grows; the gateway still quotes PRICE.
     vi.setSystemTime(Date.now() + 31_000);
-    env.ctx.solana.getRegistrySelectionConfig = vi.fn(async () => ({ registryVersion: 3, redundancyBuffer: 2, nodeCount: 3 }));
+    env.ctx.solana.readRegistry = vi.fn(async () => registryView({ redundancyBuffer: 2 }));
 
     await expect(executeX402Round(env.ctx, round)).rejects.toThrow(/amount mismatch/);
     // The reused quote failed, the retry asked the gateway (one new quote), and that failed too: one retry only.
     expect(env.quotes).toHaveLength(2);
-    expect(env.ctx.solana.getRegistrySelectionConfig).toHaveBeenCalledTimes(2);
+    expect(env.ctx.solana.readRegistry).toHaveBeenCalledTimes(2);
     expect(env.payments).toHaveLength(1);
     expect(x402SpentToday()).toBe(PRICE);
   });

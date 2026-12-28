@@ -9,14 +9,12 @@ export function normalizeSourceId(sourceId: string): string {
 }
 
 /**
- * The gateway emits fixed-width fields as minimal hex — a one-signer bitmap
- * comes back as `"4"`, not 32 zero-padded bytes. Every consumer downstream is
- * strict: the SDK's `toFixedHex`/`toFixedBytes` reject anything whose hex
- * length is not exactly `bytes * 2` (`signersBitmap: expected 32 bytes, got
- * 0.5`), and the Solana program reads the bitmap as a fixed 32-byte array
- * indexed from the end (`bitmap[31 - (bit >> 3)]`).
+ * A fixed-width field can arrive as minimal hex, a one-signer bitmap as `"4"`
+ * and not 8 zero-padded bytes, and with or without `0x`. Every consumer
+ * downstream is strict: the SDK's `toFixedHex`/`toFixedBytes` reject anything
+ * whose hex length is not exactly `bytes * 2`.
  *
- * Both readings are big-endian, so left-zero-padding is the canonical widening.
+ * The fields are big-endian, so left-zero-padding is the canonical widening.
  * Do it at the server boundary — on everything emitted and everything ingested —
  * rather than making callers memorize a width the server already knows.
  */

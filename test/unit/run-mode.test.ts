@@ -84,7 +84,7 @@ describe("get_capabilities run level", () => {
     const context = {
       config: loadConfig({ GATEWAY_ENDPOINTS: "http://gateway.test", SOLANA_RPC: "http://solana.test", ...env }),
       gateway: { getNodes: async () => [] },
-      solana: { getRegistryVersion: async () => 7 }
+      solana: { readRegistry: async () => ({ version: 7, minSignatures: 3 }) }
     };
     return async () => context as unknown as RequestContext;
   }

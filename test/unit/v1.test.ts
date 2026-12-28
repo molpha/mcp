@@ -1,3 +1,4 @@
+import BN from "bn.js";
 import { describe, expect, it } from "vitest";
 import { normalizeSignedResult, toAttestationArtifact } from "../../src/artifacts.js";
 import { loadConfig, type MolphaConfig } from "../../src/config.js";
@@ -63,8 +64,8 @@ describe("loadConfig", () => {
 
 describe("toCanonicalHex", () => {
   it("left-pads the gateway's minimal hex to the fixed width", () => {
-    expect(toCanonicalHex("4", 32, "signersBitmap")).toBe(`0x${"0".repeat(63)}4`);
-    expect(toCanonicalHex("0x04", 32, "signersBitmap")).toBe(`0x${"0".repeat(63)}4`);
+    expect(toCanonicalHex("4", 8, "signersBitmap")).toBe(`0x${"0".repeat(15)}4`);
+    expect(toCanonicalHex("0x04", 8, "signersBitmap")).toBe(`0x${"0".repeat(15)}4`);
     expect(toCanonicalHex("0XAB", 20, "commitmentAddr")).toBe(`0x${"0".repeat(38)}ab`);
   });
 
@@ -92,7 +93,7 @@ describe("toAttestationArtifact", () => {
       timestamp: 1714300000,
       s: "0x5165",
       commitmentAddr: "0xc0b",
-      signersBitmap: "4"
+      signersBitmap: "4", providerKeyId: 0
     });
 
     expect(artifact).toEqual({
@@ -109,7 +110,8 @@ describe("toAttestationArtifact", () => {
         signature: {
           signature: `0x${"0".repeat(60)}5165`,
           commitment: `0x${"0".repeat(37)}c0b`,
-          signersBitmap: `0x${"0".repeat(63)}4`
+          signersBitmap: `0x${"0".repeat(15)}4`,
+          providerKeyId: 0
         }
       }
     });
@@ -124,7 +126,7 @@ describe("normalizeSignedResult", () => {
     timestamp: 1714300000,
     registryVersion: 7,
     signaturesRequired: 1,
-    signersBitmap: "4",
+    signersBitmap: "4", providerKeyId: 0,
     s: `0x${"3".repeat(64)}`,
     commitmentAddr: `0x${"4".repeat(40)}`,
     fresh: true
@@ -139,7 +141,7 @@ describe("normalizeSignedResult", () => {
   });
 
   it("canonicalizes the bitmap on both paths", () => {
-    expect(normalizeSignedResult(flat).signersBitmap).toBe(`0x${"0".repeat(63)}4`);
+    expect(normalizeSignedResult(flat).signersBitmap).toBe(`0x${"0".repeat(15)}4`);
   });
 
   it("ignores extra keys carried along from a pasted round response", () => {
@@ -172,13 +174,17 @@ describe("decodeFeedValueKind", () => {
     const feed = presentFeed({
       sourceId: [0xab, ...new Array<number>(31).fill(0)],
       value: new Uint8Array([0, 42]),
-      signersBitmap: [0, 7],
+      nodeBitmap: new BN("8000000000000007", 16),
+      providerKeyId: 0,
       valueKind: { value: {} }
     });
 
     expect(feed?.sourceId).toBe(`0xab${"00".repeat(31)}`);
     expect(feed?.value).toBe("0x002a");
-    expect(feed?.signersBitmap).toBe("0x0007");
+    // The program stores a u64; it is shown under the attestation's name and width.
+    expect(feed?.signersBitmap).toBe("0x8000000000000007");
+    expect(feed).not.toHaveProperty("nodeBitmap");
+    expect(feed?.providerKeyId).toBe(0);
   });
 });
 
@@ -364,7 +370,8 @@ describe("buildVerifierArgsForChains", () => {
       timestamp: 1,
       registryVersion: 1,
       signaturesRequired: 1,
-      signersBitmap: "0".repeat(64),
+      signersBitmap: "0".repeat(16),
+      providerKeyId: 0,
       s: "0".repeat(64),
       commitmentAddr: "0".repeat(40),
       fresh: true
@@ -376,8 +383,8 @@ describe("buildVerifierArgsForChains", () => {
     expect((args.evm as { chainIds: number[] }).chainIds).toContain(11155111);
   });
 
-  // The gateway emits a one-signer bitmap as "4"; the SDK's verifier-arg
-  // builders require exactly 32 bytes. Normalizing at the boundary is what
+  // A one-signer bitmap can arrive as "4"; the SDK's verifier-arg
+  // builders require exactly 8 bytes. Normalizing at the boundary is what
   // keeps callers from having to zero-pad it themselves.
   it("builds args from a gateway result whose signersBitmap is unpadded", () => {
     const raw = {
@@ -387,7 +394,7 @@ describe("buildVerifierArgsForChains", () => {
       timestamp: 1,
       registryVersion: 1,
       signaturesRequired: 1,
-      signersBitmap: "4",
+      signersBitmap: "4", providerKeyId: 0,
       s: "0".repeat(64),
       commitmentAddr: "0".repeat(40),
       fresh: true

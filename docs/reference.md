@@ -27,7 +27,11 @@ Each tool also carries MCP annotations, so clients can decide what needs confirm
 
 The round tools are marked destructive because each call irreversibly spends subscription quota or USDC, and a repeated call pays for another round. There is no idempotency key: a call repeated after a failure is a new round that uses another unit of quota or needs another payment. `submit_attestation` only ever advances the signer's own feed: the program accepts an attestation only if it is newer than the one the feed holds, so resubmitting the same payload changes nothing.
 
-`submit_attestation` takes a round tool's response as-is and `build_verifier_calldata` takes its `attestation`: no field remapping between calls, and short hex fields (the gateway emits a one-signer `signersBitmap` as `"4"`) are zero-padded to their canonical widths server-side.
+`submit_attestation` takes a round tool's response as-is and `build_verifier_calldata` takes its `attestation`: no field remapping between calls, and short hex fields (a `signersBitmap` of `"4"`) are zero-padded to their canonical widths server-side.
+
+The attestation's `signature` holds `signature`, `commitment`, `signersBitmap` (8 bytes: bit `i` is node slot `i` of the registry version) and `providerKeyId` (the provider key that co-signed, `0` for none). The bitmap and the key number are part of the signed message, and a provider key counts toward `signaturesRequired` like one node. Attestations of the previous format, with a 32-byte bitmap and no `providerKeyId`, are refused. The EVM and Starknet arguments name the bitmap `nodeBitmap` and `node_bitmap`.
+
+`signaturesRequired` defaults to 3. Each registry version sets the lowest quorum it accepts, reported by `get_capabilities` as `minSignatures`; a round below it is refused.
 
 `build_verifier_calldata` stops at calldata **by design**: the Molpha verifier is stateless, so the agent executes `verify()` itself and the server never submits an EVM/Starknet transaction or vouches for a result it did not verify on-chain. Solana is the one leg this server settles — via `submit_attestation` or a round tool's `autoSubmit` — and there is no standalone Solana verify-simulation path; submit, then read the result back with `get_latest_value`.
 

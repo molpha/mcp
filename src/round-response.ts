@@ -91,6 +91,7 @@ export function readRoundResponse(body: Record<string, unknown>, expected: Expec
       registryVersion: data.registryVersion,
       signaturesRequired: data.signaturesRequired,
       signersBitmap: data.signersBitmap,
+      providerKeyId: data.providerKeyId,
       s: data.s,
       commitmentAddr: data.commitmentAddr,
       // A kept round is not fresh whatever the gateway's unsigned flag says; its age is read off the signed timestamp.

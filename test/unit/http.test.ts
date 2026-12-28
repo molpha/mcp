@@ -19,7 +19,7 @@ vi.mock("../../src/x402.js", async original => ({
   fetchX402Status: vi.fn(async () => ({ endpoint: "https://gateway.test", status: { gateway: "g", authority: "a", payTo: "t", treasuryAta: "ata", quotedNextPrice: "1", pendingTickets: 0 } })),
   executePreparedX402Round: vi.fn()
 }));
-const flatResult = { sourceId: "1".repeat(64), value: "42", valuePacked: "2".repeat(64), timestamp: 1714300000, registryVersion: 7, signaturesRequired: 1, signersBitmap: "4", s: "3".repeat(64), commitmentAddr: "4".repeat(40), fresh: true };
+const flatResult = { sourceId: "1".repeat(64), value: "42", valuePacked: "2".repeat(64), timestamp: 1714300000, registryVersion: 7, signaturesRequired: 1, signersBitmap: "4", providerKeyId: 0, s: "3".repeat(64), commitmentAddr: "4".repeat(40), fresh: true };
 const source = priceSource({ url: "https://example.com/finalized", path: "$.value" }).doc;
 const walletA = Keypair.generate().publicKey.toBase58();
 const walletB = Keypair.generate().publicKey.toBase58();
@@ -42,7 +42,7 @@ async function start(overrides: HostedServerOptions = {}) {
       const ctx: RequestContext = {
         ...runtime, lifecycle, hosted: true,
         gateway: { getNodes: vi.fn(async () => []) },
-        solana: { getRegistryVersion: vi.fn(async () => 7), readFeed: vi.fn(async () => null), readSubscription: vi.fn(async () => null) }
+        solana: { readRegistry: vi.fn(async () => ({ version: 7, minSignatures: 3 })), readFeed: vi.fn(async () => null), readSubscription: vi.fn(async () => null) }
       };
       contexts.push(ctx); return ctx;
     }, ...overrides
@@ -283,7 +283,7 @@ describe("privacy and lifecycle", () => {
     const runtime = getSharedRuntime({});
     const app = await start({ contextFactory: (_runtime, lifecycle) => ({ ...runtime, hosted: true, lifecycle,
       gateway: { getNodes: async () => { throw new Error(canary); } },
-      solana: { getRegistryVersion: async () => { throw new Error(canary); }, readFeed: async () => { throw new Error(canary); }, readSubscription: async () => { throw new Error(canary); } } }) });
+      solana: { readRegistry: async () => { throw new Error(canary); }, readFeed: async () => { throw new Error(canary); }, readSubscription: async () => { throw new Error(canary); } } }) });
     for (const [tool, args] of [["get_capabilities", {}], ["get_latest_value", { sourceId: flatResult.sourceId, signaturesRequired: 1, submitter: walletA }], ["describe_access", { address: walletA }]] as const) {
       expect(JSON.stringify((await app.call(tool, args)).body)).not.toContain(canary);
     }
@@ -301,7 +301,7 @@ describe("privacy and lifecycle", () => {
     const pending = new Promise<void>(resolve => { release = resolve; });
     const app = await start({ config, contextFactory: (_runtime, lifecycle) => ({ ...runtime, hosted: true, lifecycle,
       connection: { getBlockHeight: async () => 1 } as unknown as RequestContext["connection"],
-      gateway: { getNodes: async () => { await pending; return []; } }, solana: { getRegistryVersion: async () => 7 } }) });
+      gateway: { getNodes: async () => { await pending; return []; } }, solana: { readRegistry: async () => ({ version: 7, minSignatures: 3 }) } }) });
 
     // Nothing irreversible started: a plain timeout.
     const read = await app.call("get_capabilities");
@@ -341,7 +341,7 @@ it("captures all process log channels without credential or argument canaries", 
     const app = await start({ log: entry => { process.stderr.write(JSON.stringify(entry)); }, contextFactory: (_runtime, lifecycle) => ({
       ...runtime, hosted: true, lifecycle,
       gateway: { getNodes: async () => { throw new Error(canary); }, fetchGatewayInfo: async () => { throw Object.assign(new Error(canary), { status: 401 }); } },
-      solana: { getRegistryVersion: async () => 1, readFeed: async () => { throw new Error(canary); }, readSubscription: async () => { throw new Error(canary); },
+      solana: { readRegistry: async () => ({ version: 1, minSignatures: 3 }), readFeed: async () => { throw new Error(canary); }, readSubscription: async () => { throw new Error(canary); },
         getRegistrySelectionConfig: async () => { throw new Error(canary); } }
     }) });
     const results = await Promise.all([
@@ -368,7 +368,7 @@ it("drains an in-flight request on graceful shutdown", async () => {
   const runtime = getSharedRuntime({});
   const app = await start({ contextFactory: (_runtime, lifecycle) => ({ ...runtime, lifecycle, hosted: true,
     gateway: { getNodes: async () => { entered(); await pending; return []; } },
-    solana: { getRegistryVersion: async () => 7 } }) });
+    solana: { readRegistry: async () => ({ version: 7, minSignatures: 3 }) } }) });
   const response = app.call("get_capabilities");
   await ready;
   const close = closes.pop()!();
@@ -390,7 +390,7 @@ it("cancels the work of a request whose client has gone", async () => {
     lifecycleSignal = lifecycle.signal;
     return { ...runtime, lifecycle, hosted: true,
       gateway: { getNodes: async () => { entered(); await pending; lifecycle.signal.throwIfAborted(); await after(); return []; } },
-      solana: { getRegistryVersion: async () => 7 } };
+      solana: { readRegistry: async () => ({ version: 7, minSignatures: 3 }) } };
   } });
   const controller = new AbortController();
   const response = fetch(`${app.base}/mcp`, { method: "POST", signal: controller.signal,

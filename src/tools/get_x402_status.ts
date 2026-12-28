@@ -53,7 +53,7 @@ export function registerGetX402StatusTool(server: ToolServer, dependencies: Tool
       inputSchema: {
         signaturesRequired: signaturesRequiredSchema
           .optional()
-          .describe("Quorum to quote. Omit for the protocol minimum (min_signers)."),
+          .describe("Quorum to quote. Omit for the protocol minimum."),
         payer: walletAddressSchema
           .optional()
           .describe("Base58 wallet whose USDC balance to report. Defaults to this server's signer, when it has one.")

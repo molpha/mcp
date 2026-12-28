@@ -446,17 +446,19 @@ async function planRound(ctx: X402RoundContext, opts: X402RoundOptions, reads: R
   ]);
 
   const { signaturesRequired } = opts;
-  if (signaturesRequired < pricing.minSigners) {
-    throw staleIfReused(
-      reads,
-      new Error(`signaturesRequired ${signaturesRequired} is below the protocol min_signers ${pricing.minSigners}`)
-    );
-  }
-  if (signaturesRequired > registry.nodeCount) {
+  if (signaturesRequired < registry.minSignatures) {
     throw staleIfReused(
       reads,
       new Error(
-        `signaturesRequired ${signaturesRequired} exceeds the ${registry.nodeCount} nodes of registry version ${registry.registryVersion}`
+        `signaturesRequired ${signaturesRequired} is below the minimum of ${registry.minSignatures} for registry version ${registry.registryVersion}`
+      )
+    );
+  }
+  if (signaturesRequired > registry.liveNodes) {
+    throw staleIfReused(
+      reads,
+      new Error(
+        `signaturesRequired ${signaturesRequired} exceeds the ${registry.liveNodes} nodes of registry version ${registry.registryVersion}`
       )
     );
   }
@@ -863,7 +865,10 @@ const MAX_REUSED_QUOTES = 256;
 interface RegistrySelection {
   registryVersion: number;
   redundancyBuffer: number;
-  nodeCount: number;
+  /** The lowest quorum a round of this version may have. ProtocolConfig's `min_signers` is the next version's. */
+  minSignatures: number;
+  /** Nodes the committee is drawn over; empty slots are not counted. */
+  liveNodes: number;
 }
 interface Reused<T> {
   at: number;
@@ -900,12 +905,25 @@ function remember<T>(value: Promise<T>, store: (entry: Reused<T>) => void, drop:
   return value;
 }
 
+/** What this server reads from the SDK's `RegistryView`. */
+interface RegistryRead {
+  version: number;
+  redundancyBuffer: number;
+  minSignatures: number;
+  nodes: unknown[];
+}
+
 function readRegistrySelection(solana: Record<string, unknown>, reads: Reads): Promise<RegistrySelection> {
   const registries = reusedRegistries;
   return (
     reuse(registries.get(solana), PLAN_READS_TTL_MS, reads) ??
     remember(
-      requireMethod<[], Promise<RegistrySelection>>(solana, "getRegistrySelectionConfig")(),
+      requireMethod<[], Promise<RegistryRead>>(solana, "readRegistry")().then((registry) => ({
+        registryVersion: registry.version,
+        redundancyBuffer: registry.redundancyBuffer,
+        minSignatures: registry.minSignatures,
+        liveNodes: registry.nodes.filter((node) => node !== null).length
+      })),
       (entry) => registries.set(solana, entry),
       (entry) => registries.get(solana) === entry && registries.delete(solana)
     )

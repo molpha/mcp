@@ -122,7 +122,6 @@ export interface X402Pricing {
   usdcMint: Address;
   x402RoundBase: bigint;
   rewardPerSignature: bigint;
-  minSigners: number;
 }
 
 /**
@@ -461,14 +460,12 @@ export async function readX402Pricing(
     usdc_mint: { toBase58(): string };
     x402_round_base: { toString(): string };
     reward_per_signature: { toString(): string };
-    min_signers: number;
   }>(info, "ProtocolConfig", pda, programId);
 
   return {
     usdcMint: address(config.usdc_mint.toBase58()),
     x402RoundBase: BigInt(config.x402_round_base.toString()),
-    rewardPerSignature: BigInt(config.reward_per_signature.toString()),
-    minSigners: config.min_signers
+    rewardPerSignature: BigInt(config.reward_per_signature.toString())
   };
 }
 

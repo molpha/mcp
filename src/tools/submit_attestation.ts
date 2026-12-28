@@ -16,6 +16,7 @@ const flatResultSchema = z.object({
   registryVersion: z.number().int(),
   signaturesRequired: z.number().int(),
   signersBitmap: z.string().min(1),
+  providerKeyId: z.number().int().nonnegative().max(0xffff_ffff),
   s: z.string().min(1),
   commitmentAddr: z.string().min(1),
   fresh: z.boolean().optional(),

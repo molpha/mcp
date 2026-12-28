@@ -16,7 +16,7 @@ const VALUE_KIND_MEANING: Record<FeedValueKind, string> = {
 };
 
 /** Byte fields Anchor decodes as `number[]`; shown as `0x` hex so they compare against tool output. */
-const BYTE_FIELDS = ["sourceId", "value", "signersBitmap"] as const;
+const BYTE_FIELDS = ["sourceId", "value"] as const;
 
 export function decodeFeedValueKind(feed: Record<string, unknown> | null | undefined): FeedValueKind | null {
   const raw = feed?.valueKind ?? (feed as Record<string, unknown> | undefined)?.value_kind;
@@ -49,7 +49,16 @@ export function presentFeed(
     }
   }
 
-  const kind = decodeFeedValueKind(feed);
+  // A u64 on chain; shown as the 8-byte hex a round's attestation carries, under the same name.
+  const { nodeBitmap, ...rest } = out;
+  if (nodeBitmap !== undefined && nodeBitmap !== null) {
+    return withValueKind({ ...rest, signersBitmap: `0x${BigInt(String(nodeBitmap)).toString(16).padStart(16, "0")}` });
+  }
+  return withValueKind(out);
+}
+
+function withValueKind(out: Record<string, unknown>): Record<string, unknown> {
+  const kind = decodeFeedValueKind(out);
   if (!kind) {
     return out;
   }
