@@ -1,5 +1,17 @@
 # @molpha/mcp
 
+## 0.4.0
+
+### Minor Changes
+
+- [#53](https://github.com/molpha/mcp/pull/53) [`4295487`](https://github.com/molpha/mcp/commit/429548789d1d40e4b6ff62d202d60cf38f398d2f) Thanks [@vito-kovalione](https://github.com/vito-kovalione)! - Molpha Data tools cover the whole catalog: 54 templates (was 21), each with its own tool. New: Ekubo price, pool spot against its TWAP, LST market deviation, stablecoin depeg, feed staleness, token control flags; Aave v4 Hub, Spoke and health, Compound v3, Euler v2, Fluid, Kamino, marginfi and Vesu lending; GMX v2 and Hyperliquid perps; the Sky savings rate; reference rates, FOMC target, central bank FX, Treasury yields, average rate and debt; BLS, BEA and EIA series, LEI status and drand randomness. The existing 21 templates are refreshed to the catalog's current version. A server now lists about 33 more tools; `read_data` still reads any template by id.
+
+- [#55](https://github.com/molpha/mcp/pull/55) [`8ea8e70`](https://github.com/molpha/mcp/commit/8ea8e70890c5371512e12c97e4d50e79f5fd4f53) Thanks [@vito-kovalione](https://github.com/vito-kovalione)! - x402 rounds can buy a value the gateway already signed. `execute_x402_round`, the hosted `prepare_x402_round` and `execute_data_round` with `payment: "x402"` take `maxAgeMs`, sent to the gateway as `max_age_ms`. When the gateway quotes one of its kept rounds (signed-value reuse, molpha/gateway#124), the server rebuilds the round ID from its own source, quorum and registry version and the quoted timestamp, rebuilds the `MOLPHA_X402_REUSE_V1` memo, checks the round's age against its own clock, holds payTo, asset, network and fee payer to a new round's rules, and keeps the price within the per-round and daily caps, before it signs anything. The paid answer must be that round. It comes back with `fresh: false`, `ageMs` and `reuse`. A kept-round quote to a request without `maxAgeMs` is refused. Without `maxAgeMs` nothing changes.
+
+### Patch Changes
+
+- [#52](https://github.com/molpha/mcp/pull/52) [`1c54011`](https://github.com/molpha/mcp/commit/1c54011aaa023b3b37914f5e67139d118241b0b9) Thanks [@vito-kovalione](https://github.com/vito-kovalione)! - Paid x402 rounds start faster. The registry and ProtocolConfig reads are reused for 30 seconds, and a gateway's 402 quote for the same request for 5 minutes, so a repeat round goes straight to the paid request. The blockhash is read alongside the quote instead of after it. A reused value that turns out stale is caught before signing and the round is redone once on fresh reads. Any failed paid request drops the reused values, so the next round quotes afresh and can reach another configured gateway. A quote-only `execute_x402_round` call still asks the gateway every time.
+
 ## 0.3.0
 
 ### Minor Changes
