@@ -160,7 +160,7 @@ async function setup(): Promise<Env> {
             payload: { value: word(42n * 10n ** 8n), sourceId, registryVersion: body.registryVersion, signaturesRequired: body.signaturesRequired,
               // Stamped by the gateway from its own clock, in unix milliseconds on the round tick grid.
               timestamp: Math.floor(Date.now() / ROUND_TICK_MS) * ROUND_TICK_MS },
-            signature: { signature: "11".repeat(32), commitment: "22".repeat(20), signersBitmap: "3" }
+            signature: { signature: "11".repeat(32), commitment: "22".repeat(20), signersBitmap: "3", providerKeyId: 0 }
           },
           value: "42", fresh: true
         }

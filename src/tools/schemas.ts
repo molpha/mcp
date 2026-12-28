@@ -29,6 +29,9 @@ export const sourceIdSchema = z
 
 export const signaturesRequiredSchema = z.number().int().positive().max(255);
 
+/** The one default quorum: the tolerance minimum, and the minimum of the registries deployed today. */
+export const DEFAULT_SIGNATURES = 3;
+
 /** Solana feeds are keyed per submitter, so feed reads name whose feed they mean. */
 export const submitterSchema = z
   .string()

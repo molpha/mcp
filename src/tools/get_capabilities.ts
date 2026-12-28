@@ -17,6 +17,11 @@ const outputSchema = z.object({
     ),
   runLevelReason: z.string().describe("Why the server is at this level, and what changes it."),
   registryVersion: z.number().int().optional().describe("Absent when the registry could not be read."),
+  minSignatures: z
+    .number()
+    .int()
+    .optional()
+    .describe("The lowest signaturesRequired a round of this registry version may have. Absent when the registry could not be read."),
   signingScheme: z.string(),
   chains: chains(),
   gateways: z.array(
@@ -30,7 +35,7 @@ const outputSchema = z.object({
     z.array(
       z
         .object({
-          index: z.number().int().optional().describe("Registry index: the node's signers-bitmap bit."),
+          index: z.number().int().optional().describe("Registry slot: the node's bit in signersBitmap."),
           peerId: z.string().optional(),
           address: z.string().optional(),
           signingKey: z.string().optional()
@@ -67,7 +72,7 @@ export function registerGetCapabilitiesTool(server: ToolServer, dependencies: To
     {
       title: "Get Molpha capabilities",
       description:
-        "Returns the current Molpha verification surface: program id, active registryVersion, registered node set, gateway endpoints and their authorities, supported chains, signing scheme, the round tool for each payment path, and x402 spend caps. Call first to learn where a signed result can be verified.",
+        "Returns the current Molpha verification surface: program id, active registryVersion and its minimum quorum (minSignatures), registered node set, gateway endpoints and their authorities, supported chains, signing scheme, the round tool for each payment path, and x402 spend caps. Call first to learn where a signed result can be verified.",
       inputSchema: {
         includeAbi: z.boolean().optional().describe("Include the EVM verifier ABI in the response.")
       },
@@ -76,15 +81,14 @@ export function registerGetCapabilitiesTool(server: ToolServer, dependencies: To
     },
     toolHandler(outputSchema, async ({ includeAbi = false }: { includeAbi?: boolean }) => {
       const { config, gateway, solana, hosted } = await (dependencies.getContext ?? getMolphaContext)();
-      const [nodesResult, registryVersionResult] = await Promise.all([
+      const [nodesResult, registryResult] = await Promise.all([
         settle("gateway.getNodes", async () => requireMethod<[], Promise<unknown[]>>(gateway, "getNodes")()),
-        settle("solana.getRegistryVersion", async () =>
-          requireMethod<[], Promise<number>>(solana, "getRegistryVersion")()
+        settle("solana.readRegistry", async () =>
+          requireMethod<[], Promise<{ version: number; minSignatures: number }>>(solana, "readRegistry")()
         )
       ]);
 
       const nodes = nodesResult.ok ? nodesResult.value : [];
-      const registryVersion = registryVersionResult.ok ? registryVersionResult.value : undefined;
       const verifiers = getVerifierMetadata(config, includeAbi);
       const { runLevel, runLevelReason } = deriveRunLevel(dependencies, config.guardrails.dryRunDefault);
 
@@ -92,7 +96,9 @@ export function registerGetCapabilitiesTool(server: ToolServer, dependencies: To
         programId: getMolphaProgramId(),
         runLevel,
         runLevelReason,
-        registryVersion,
+        ...(registryResult.ok
+          ? { registryVersion: registryResult.value.version, minSignatures: registryResult.value.minSignatures }
+          : {}),
         signingScheme: "PoP-Schnorr (secp256k1, two-nonce binding)",
         chains: {
           solana: "devnet (canonical state)",

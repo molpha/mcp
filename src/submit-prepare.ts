@@ -9,6 +9,7 @@
  * so what a caller is handed is what the SDK would have sent, whatever the SDK
  * needs to put in it.
  */
+import type { Idl } from "@anchor-lang/core";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { getBase58Decoder, getPublicKeyFromAddress, signatureBytes, verifySignature, type Address } from "@solana/kit";
 import { Transaction, TransactionMessage, VersionedTransaction, type Connection } from "@solana/web3.js";
@@ -18,6 +19,7 @@ import { exactBytes } from "./bytes.js";
 import { createSolanaClient, getMolphaProgramId, requireMethod, type RequestLifecycle } from "./clients.js";
 import type { MolphaConfig } from "./config.js";
 import { enforceExecuteCap } from "./guardrails.js";
+import { requireSdkExport } from "./sdk.js";
 import type { MolphaSigner } from "./signer/types.js";
 import { toLegacyPublicKey } from "./solana-compat.js";
 import type { SubmitOutcome } from "./submit.js";
@@ -89,11 +91,11 @@ export async function prepareSubmit(
     throw new Error("the SDK did not hand over a submit_attestation transaction to sign");
   }
 
-  // The program's instruction lists submitter, registry, feed, ...: the feed is its third account.
   const programId = getMolphaProgramId();
   const submit = built.instructions.find((ix) => ix.programId.toBase58() === programId);
-  const feed = submit?.keys[2]?.pubkey.toBase58();
-  if (!submit || !feed || submit.keys[0]?.pubkey.toBase58() !== payer) {
+  // Read by name from the IDL: an account added before the feed would otherwise be reported as the feed.
+  const feed = submit?.keys[submitAccountIndex("feed")]?.pubkey.toBase58();
+  if (!submit || !feed || submit.keys[submitAccountIndex("submitter")]?.pubkey.toBase58() !== payer) {
     throw new Error("the SDK built a transaction that does not submit an attestation for this payer");
   }
 
@@ -120,6 +122,16 @@ export async function prepareSubmit(
       lastValidBlockHeight
     }
   };
+}
+
+/** Where the program's submit_attestation takes the named account. */
+function submitAccountIndex(name: string): number {
+  const instruction = requireSdkExport<Idl>("MOLPHA_IDL").instructions.find((entry) => entry.name === "submit_attestation");
+  const index = instruction?.accounts.findIndex((account) => account.name === name) ?? -1;
+  if (index < 0) {
+    throw new Error(`the program's submit_attestation has no ${name} account`);
+  }
+  return index;
 }
 
 /**

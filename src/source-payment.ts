@@ -81,14 +81,12 @@ export async function eligibleSetSizeFor(context: RequestContext, signaturesRequ
   const nodes = await requireMethod<[], Promise<unknown[]>>(context.gateway, "getNodes")();
   type Selection = { redundancyBuffer: number; nodeCount?: number; liveSlots?: number[] };
   const selection = (await requireMethod<[], Promise<Selection>>(context.solana, "getRegistrySelectionConfig")()) as Selection;
-  const size = requireSdkExport<(quorum: number, registry: { nodeCount: number; redundancyBuffer: number; liveCount?: number }) => number>(
+  const size = requireSdkExport<(quorum: number, registry: { nodeCount: number; redundancyBuffer: number }) => number>(
     "eligibleSetSize"
   );
-  // A removed node leaves a hole, so the slot count can exceed the members the committee is drawn
-  // over. `liveSlots` comes from SDK versions that know about holes; older ones report none.
+  // The SDK sizes the set over live nodes. `nodeCount` counts slots, and a removed node leaves its slot empty.
   return size(signaturesRequired, {
-    nodeCount: selection.nodeCount ?? nodes.length,
-    ...(selection.liveSlots ? { liveCount: selection.liveSlots.length } : {}),
+    nodeCount: selection.liveSlots?.length ?? selection.nodeCount ?? nodes.length,
     redundancyBuffer: selection.redundancyBuffer
   });
 }

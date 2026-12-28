@@ -29,7 +29,13 @@ export const attestationSignatureSchema = z.object({
   commitment: z.string().describe("Nonce commitment address, 20 bytes, 0x-prefixed hex."),
   signersBitmap: z
     .string()
-    .describe("32-byte big-endian bitmap of the signing nodes' registry indexes, 0x-prefixed hex; signed.")
+    .describe("8-byte big-endian bitmap of the signing nodes' registry slots, 0x-prefixed hex; signed. The SDK and the verifiers name it nodeBitmap."),
+  providerKeyId: z
+    .number()
+    .int()
+    .nonnegative()
+    .max(0xffff_ffff)
+    .describe("Number of the provider key that co-signed, 0 when no provider did; signed. A provider counts toward signaturesRequired like a node.")
 });
 
 /** The signed struct: what the verifiers and the Solana program check. */
@@ -92,7 +98,7 @@ const HEX_WIDTHS: Record<string, number> = {
   valuePacked: 32,
   s: 32,
   commitmentAddr: 20,
-  signersBitmap: 32
+  signersBitmap: 8
 };
 
 /**
@@ -100,9 +106,9 @@ const HEX_WIDTHS: Record<string, number> = {
  * server works with internally; a flat input is returned unchanged.
  *
  * - the SDK's `Attestation`: `{ payload: { value (packed), sourceId, ... timestamp },
- *   signature: { s, commitmentAddr, signersBitmap }, value (decimal), fresh }`
+ *   signature: { s, commitmentAddr, nodeBitmap, providerKeyId }, value (decimal), fresh }`
  * - the gateway's `data` body: `{ attestation: { payload, signature: { signature, commitment,
- *   signersBitmap } }, value (display string), fresh, valuePreimage? }` — which is also
+ *   signersBitmap, providerKeyId } }, value (display string), fresh, valuePreimage? }` — which is also
  *   the artifact the round tools emit, so a round's output is accepted back verbatim
  */
 export function flattenAttestation(input: Record<string, unknown>): Record<string, unknown> {
@@ -117,11 +123,11 @@ export function flattenAttestation(input: Record<string, unknown>): Record<strin
     sourceId: payload.sourceId,
     value: input.value,
     valuePacked: payload.value,
-    // The gateway stamps `timestamp` (unix ms); the pinned SDK still names it `timestamp`.
     timestamp: payload.timestamp,
     registryVersion: payload.registryVersion,
     signaturesRequired: payload.signaturesRequired,
-    signersBitmap: signature.signersBitmap,
+    signersBitmap: signature.signersBitmap ?? signature.nodeBitmap,
+    providerKeyId: signature.providerKeyId,
     s: signature.s ?? signature.signature,
     commitmentAddr: signature.commitmentAddr ?? signature.commitment,
     fresh: input.fresh ?? true,
@@ -146,7 +152,9 @@ export function toSdkAttestation(flat: Record<string, unknown>): Record<string, 
     signature: {
       s: flat.s,
       commitmentAddr: flat.commitmentAddr,
-      signersBitmap: flat.signersBitmap
+      nodeBitmap: flat.signersBitmap,
+      // Signed, so never defaulted: without it the SDK refuses the attestation.
+      providerKeyId: flat.providerKeyId
     },
     value: String(flat.value ?? ""),
     fresh: Boolean(flat.fresh ?? true),
@@ -219,7 +227,8 @@ export function toAttestationArtifact(result: Record<string, unknown>): Attestat
       signature: {
         signature: String(normalized.s ?? ""),
         commitment: String(normalized.commitmentAddr ?? ""),
-        signersBitmap: String(normalized.signersBitmap ?? "")
+        signersBitmap: String(normalized.signersBitmap ?? ""),
+        providerKeyId: Number(normalized.providerKeyId ?? 0)
       }
     }
   };

@@ -11,7 +11,7 @@ const body = (sourceId: string, valuePacked: string, extra: Record<string, unkno
   data: {
     attestation: {
       payload: { value: valuePacked, sourceId, registryVersion: 4, signaturesRequired: 3, timestamp: now },
-      signature: { signature: "aa".repeat(32), commitment: "bb".repeat(20), signersBitmap: "00".repeat(31) + "0e" }
+      signature: { signature: "aa".repeat(32), commitment: "bb".repeat(20), signersBitmap: "00".repeat(7) + "0e", providerKeyId: 0 }
     },
     value: "x",
     fresh: true,

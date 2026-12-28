@@ -1,8 +1,11 @@
 # Reading a Molpha feed on Solana
 
-Source: the Molpha Solana program (`molpha-solana-program`, `state/feed.rs` and `guides/INTEGRATION.md`) and the SDK. Everything here is for Solana **Devnet**. The program is upgradeable and changes often; the program id below is the one recorded in the source checked out when this was written. Confirm it with `get_capabilities` (`programId`) before relying on it.
+Source: the Molpha Solana program (`molpha-solana-program`, `state/feed.rs` and `guides/INTEGRATION.md`) and the SDK. Everything here is for Solana **Devnet**. The program is upgradeable and changes often; each environment has its own program. Take the id from `get_capabilities` (`programId`) of the server you use.
 
-Program id (devnet, current interface): `chivcFQgxzwkpLvW41PV431HQ4dYpaW3povQH3AdpQt`.
+Program ids (both on Devnet):
+
+- `MoLFzbM2hpKDGRmsbvB4vLdrNLHyZU8TkXQ1izbbtmB`, behind `https://gateway.molpha.io`
+- `dzemhcTeUnUEhDcyUssWP8GfcMCYwKezVg4U1hvdEJe`, the development environment, behind `https://dev-gateway.molpha.io`. It is wiped and redeployed under the same id, so its feeds do not last.
 
 ## The feed account
 
@@ -14,7 +17,7 @@ seeds = [ b"molpha_feed", source_id (32 bytes), [signatures_required] (1 byte), 
 
 `signatures_required` is a single `u8` byte (`to_le_bytes()` of a `u8`). The `submitter` is the wallet that submitted, so each submitting wallet maintains its own feed for a source. A feed with a lower quorum or another submitter is a **different feed**.
 
-Account data, Anchor layout (151 bytes):
+Account data, Anchor layout (131 bytes):
 
 | Offset | Size | Field | Notes |
 |---|---|---|---|
@@ -25,11 +28,12 @@ Account data, Anchor layout (151 bytes):
 | 73 | 32 | `submitter` | |
 | 105 | 8 | `timestamp` | `u64` little-endian, unix **milliseconds** |
 | 113 | 1 | `signatures_required` | |
-| 114 | 32 | `signers_bitmap` | Which registry nodes signed |
-| 146 | 4 | `registry_version` | `u32` little-endian |
-| 150 | 1 | `bump` | |
+| 114 | 8 | `node_bitmap` | `u64` little-endian; bit `i` is node slot `i` of the registry version |
+| 122 | 4 | `provider_key_id` | `u32` little-endian; the provider key that co-signed, `0` for none |
+| 126 | 4 | `registry_version` | `u32` little-endian |
+| 130 | 1 | `bump` | |
 
-These offsets come from the program source and the SDK's IDL, which agree. Older program versions used a different layout (a `feed_id`, a `canonical_timestamp` in seconds); do not mix them. Decode with the IDL for the program you target, not with these offsets in production code.
+These offsets come from the program source and the SDK's IDL, which agree. Older program versions used a different layout (151 bytes with a 32-byte `signers_bitmap`; before that a `feed_id` and a `canonical_timestamp` in seconds); do not mix them. A 151-byte feed is the older one. Decode with the IDL for the program you target, not with these offsets in production code.
 
 ## What a consumer must check
 
@@ -37,7 +41,7 @@ Every one of these is the consumer's job. A valid signature does not do them.
 
 1. **Ownership.** The account is owned by the Molpha program and has the `Feed` discriminator. Without this, anyone can hand you an account they wrote.
 2. **Identity.** `source_id`, `signatures_required` and `submitter` are the ones you expect. Derive the address from values **you** chose in advance, not from values an untrusted party gives you.
-3. **Quorum floor.** `sourceId` does not commit the quorum. Require `signatures_required` to be at least what your application needs.
+3. **Quorum floor.** `sourceId` does not commit the quorum. Require `signatures_required` to be at least what your application needs. A provider key counts toward it like one node, so when `provider_key_id` is not `0` one of those signatures is the provider's.
 4. **Freshness.** `timestamp` is milliseconds. Compare `timestamp / 1000` with the cluster clock and reject anything older than you tolerate. A feed does not expire on its own.
 5. **Encoding.** `value` is 32 bytes whose meaning is agreed per source. When `value_kind` is `Hash`, obtain the preimage and check `keccak256(preimage) == value`. The source declares its output (`int256`/`uint256` scaled by `10^decimals`, `bool`, `bytes32`, `string32` or `keccak256`) and the `sourceId` commits to it, in exact and tolerance mode alike; the feed account itself stores no decimals, so pin the `sourceId` and keep its source document (see `source.md`).
 6. **Registry.** `registry_version` says which node set signed. Decide whether you accept it.
@@ -67,7 +71,7 @@ There is **no published consumer example** for this interface. The snippet below
 ```rust
 use anchor_lang::prelude::*;
 
-pub const MOLPHA_PROGRAM_ID: Pubkey = pubkey!("chivcFQgxzwkpLvW41PV431HQ4dYpaW3povQH3AdpQt");
+pub const MOLPHA_PROGRAM_ID: Pubkey = pubkey!("MoLFzbM2hpKDGRmsbvB4vLdrNLHyZU8TkXQ1izbbtmB");
 /// Anchor's discriminator for the `Feed` account.
 const FEED_DISCRIMINATOR: [u8; 8] = [69, 191, 16, 227, 132, 187, 84, 227];
 
@@ -80,7 +84,8 @@ pub struct MolphaFeed {
     pub submitter: Pubkey,
     pub timestamp: u64, // unix milliseconds
     pub signatures_required: u8,
-    pub signers_bitmap: [u8; 32],
+    pub node_bitmap: u64,
+    pub provider_key_id: u32, // 0 = no provider signed
     pub registry_version: u32,
     pub bump: u8,
 }

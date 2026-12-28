@@ -26,7 +26,7 @@ const sourceId = "11".repeat(32);
 // Nodes 0 and 1 signed; quorum 2 of a 3-node registry with one node of redundancy.
 const flatResult = {
   sourceId, value: "42", valuePacked: "00".repeat(31) + "2a", timestamp: 1_791_374_400_000, registryVersion: 3,
-  signaturesRequired: 2, signersBitmap: "3", s: "22".repeat(32), commitmentAddr: "33".repeat(20), fresh: true
+  signaturesRequired: 2, signersBitmap: "3", providerKeyId: 0, s: "22".repeat(32), commitmentAddr: "33".repeat(20), fresh: true
 };
 
 interface Rpc {
@@ -44,23 +44,23 @@ async function rpc(): Promise<Rpc> {
   const accounts = new Map<string, Buffer>();
   // A registry snapshot holds its members' keys, so no Node account is read. Laid out by hand
   // (bytemuck, not borsh): discriminator | grace_active_until i64 | active_from i64 | version u32 |
-  // node_count u8 | provider_count u8 | redundancy_buffer u8 | bump u8, then one 96-byte record per
-  // slot: node account | secp256k1 x | y.
-  const registry = Buffer.alloc(32 + nodes.length * 96);
+  // node_count u8 | redundancy_buffer u8 | bump u8 | min_signatures u8 | root [u8; 32], then one
+  // 68-byte record per slot, all 64 of them: member id u32 | secp256k1 x | y.
+  const registry = Buffer.alloc(64 + 64 * 68);
   Buffer.from(idl.accounts!.find((entry) => entry.name === "Registry")!.discriminator).copy(registry, 0);
   registry.writeBigInt64LE(0n, 8);
   registry.writeBigInt64LE(1n, 16);
   registry.writeUInt32LE(3, 24);
   registry.writeUInt8(nodes.length, 28);
-  registry.writeUInt8(0, 29);
-  registry.writeUInt8(1, 30);
-  registry.writeUInt8(255, 31);
-  nodes.forEach((node, i) => {
-    const at = 32 + i * 96;
+  registry.writeUInt8(1, 29);
+  registry.writeUInt8(255, 30);
+  registry.writeUInt8(2, 31);
+  nodes.forEach((_node, i) => {
+    const at = 64 + i * 68;
     const [x, y] = NODE_KEYS[i % 2]!;
-    Buffer.from(new PublicKey(node).toBytes()).copy(registry, at);
-    Buffer.from(hex(x)).copy(registry, at + 32);
-    Buffer.from(hex(y)).copy(registry, at + 64);
+    registry.writeUInt32LE(i + 1, at);
+    Buffer.from(hex(x)).copy(registry, at + 4);
+    Buffer.from(hex(y)).copy(registry, at + 36);
   });
   accounts.set(pda("registryPda", 3, programId), registry);
   const account = (key: string) => {
@@ -135,10 +135,10 @@ describe("prepareSubmit", () => {
     const submit = transaction.message.compiledInstructions.filter((ix) => keys[ix.programIdIndex] === programId);
     expect(submit).toHaveLength(1);
     const ixAccounts = submit[0]!.accountKeyIndexes.map((index) => keys[index]);
-    expect(ixAccounts.slice(0, 5)).toEqual([
-      payerAddress, pda("registryPda", 3, programId), feed, pda("protocolConfigPda", programId), "11111111111111111111111111111111"
+    // No provider signed: Anchor marks the optional provider key as absent with the program's own address.
+    expect(ixAccounts).toEqual([
+      payerAddress, pda("registryPda", 3, programId), programId, feed, pda("protocolConfigPda", programId), "11111111111111111111111111111111"
     ]);
-    expect(ixAccounts).toHaveLength(5);
     expect(Buffer.from(submit[0]!.data).includes(Buffer.from(sourceId, "hex"))).toBe(true);
     // Everything else in the transaction is the compute budget program: no transfer rides along.
     const others = transaction.message.compiledInstructions.filter((ix) => keys[ix.programIdIndex] !== programId).map((ix) => keys[ix.programIdIndex]);
@@ -147,7 +147,7 @@ describe("prepareSubmit", () => {
 
   it("refuses a signer set the program would reject, before anyone signs", async () => {
     const node = await rpc();
-    const oneSigner = prepareSignedResult({ ...flatResult, signersBitmap: "1" });
+    const oneSigner = prepareSignedResult({ ...flatResult, signersBitmap: "1", providerKeyId: 0 });
     await expect(prepareSubmit(node.ctx, oneSigner, randomAddress())).rejects.toThrow(/QuorumBelowThreshold/);
   });
 });

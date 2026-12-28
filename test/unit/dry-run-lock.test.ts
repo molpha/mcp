@@ -59,7 +59,7 @@ describe("a locked server", () => {
       timestamp: 1714300000,
       registryVersion: 7,
       signaturesRequired: 1,
-      signersBitmap: "4",
+      signersBitmap: "4", providerKeyId: 0,
       s: "3".repeat(64),
       commitmentAddr: "4".repeat(40)
     };

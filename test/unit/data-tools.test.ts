@@ -34,7 +34,7 @@ function useService(answer: (path: string, body: any) => Answer) {
 
 const attestation = {
   payload: { value: "2".repeat(64), sourceId: derived.sourceId.slice(2), registryVersion: 5, signaturesRequired: 3, timestamp: 1_791_381_703_000 },
-  signature: { s: "3".repeat(64), commitmentAddr: "4".repeat(40), signersBitmap: "7" },
+  signature: { s: "3".repeat(64), commitmentAddr: "4".repeat(40), signersBitmap: "7", providerKeyId: 0 },
   value: "0.04",
   fresh: true
 };

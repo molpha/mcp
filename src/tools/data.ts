@@ -22,6 +22,7 @@ import { errorResult, jsonResult, type JsonToolResult } from "../mcp.js";
 import { registerExecuteSubscriptionRoundTool } from "./execute_subscription_round.js";
 import { registerExecuteX402RoundTool } from "./execute_x402_round.js";
 import { maxAgeMsSchema } from "./round.js";
+import { DEFAULT_SIGNATURES } from "./schemas.js";
 import { type ToolServer } from "./types.js";
 
 /** Tool names for the catalog's templates; a template not listed gets `data_<id>`. */
@@ -85,9 +86,6 @@ const TOOL_NAMES: Record<string, string> = {
 export function dataToolName(id: string): string {
   return TOOL_NAMES[id] ?? `data_${id.replace(/[^A-Za-z0-9]/g, "_")}`;
 }
-
-/** D8: one default quorum, the tolerance minimum. */
-const DEFAULT_SIGNATURES = 3;
 
 const readOnlyAnnotations = { readOnlyHint: true, idempotentHint: true, openWorldHint: true };
 
